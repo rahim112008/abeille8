@@ -880,211 +880,109 @@ def inject_css():
     """, unsafe_allow_html=True)
 
 # ════════════════════════════════════════════════════════════════════════════
-# BASE DE DONNÉES
+# BASE DE DONNÉES MULTI-UTILISATEURS
+# Chaque apiculteur a son propre fichier apitrack_user_{id}.db
+# Seule la table "users" reste dans apitrack.db (base globale)
 # ════════════════════════════════════════════════════════════════════════════
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
+GLOBAL_DB = "apitrack.db"
+
+
+def get_global_db():
+    """Base globale — table users UNIQUEMENT."""
+    conn = sqlite3.connect(GLOBAL_DB)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def init_db():
-    conn = get_db()
+def _user_db_path(user_id):
+    return f"apitrack_user_{user_id}.db"
+
+
+def _init_user_db_schema(db_path):
+    """Crée toutes les tables DATA pour un nouvel utilisateur."""
+    if os.path.exists(db_path):
+        return
+    conn = sqlite3.connect(db_path)
     c = conn.cursor()
     c.executescript("""
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        email TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
     CREATE TABLE IF NOT EXISTS ruches (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        nom TEXT NOT NULL,
-        race TEXT DEFAULT 'intermissa',
-        date_installation TEXT,
-        localisation TEXT,
-        latitude REAL, longitude REAL,
-        statut TEXT DEFAULT 'actif',
-        notes TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
+        race TEXT DEFAULT 'intermissa', date_installation TEXT,
+        localisation TEXT, latitude REAL, longitude REAL,
+        statut TEXT DEFAULT 'actif', notes TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        vocation_miel INTEGER DEFAULT 0, vocation_pollen INTEGER DEFAULT 0,
+        vocation_gelee INTEGER DEFAULT 0, vocation_propolis INTEGER DEFAULT 0,
+        environnement_optimal TEXT, flore_associee TEXT,
+        saison_pic TEXT, climat_optimal TEXT, altitude_optimale_m TEXT
     );
     CREATE TABLE IF NOT EXISTS inspections (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_inspection TEXT NOT NULL,
-        poids_kg REAL, nb_cadres INTEGER, varroa_pct REAL,
-        reine_vue INTEGER DEFAULT 1, comportement TEXT DEFAULT 'calme',
-        notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
+        date_inspection TEXT NOT NULL, poids_kg REAL, nb_cadres INTEGER,
+        varroa_pct REAL, reine_vue INTEGER DEFAULT 1,
+        comportement TEXT DEFAULT 'calme', notes TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS traitements (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_debut TEXT NOT NULL, date_fin TEXT,
-        produit TEXT, pathologie TEXT, dose TEXT, duree_jours INTEGER,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
+        date_debut TEXT NOT NULL, date_fin TEXT, produit TEXT,
+        pathologie TEXT, dose TEXT, duree_jours INTEGER,
         statut TEXT DEFAULT 'en_cours', notes TEXT
     );
     CREATE TABLE IF NOT EXISTS recoltes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
         date_recolte TEXT NOT NULL, type_produit TEXT DEFAULT 'miel',
         quantite_kg REAL, humidite_pct REAL, ph REAL, hda_pct REAL,
         qualite TEXT DEFAULT 'A', notes TEXT
     );
     CREATE TABLE IF NOT EXISTS morph_analyses (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id),
-        date_analyse TEXT NOT NULL,
-        longueur_aile_mm REAL, largeur_aile_mm REAL,
-        indice_cubital REAL, glossa_mm REAL, tomentum INTEGER,
-        pigmentation TEXT, race_probable TEXT, confiance_json TEXT,
-        specialisation TEXT, notes TEXT
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
+        date_analyse TEXT NOT NULL, longueur_aile_mm REAL,
+        largeur_aile_mm REAL, indice_cubital REAL, glossa_mm REAL,
+        tomentum INTEGER, pigmentation TEXT, race_probable TEXT,
+        confiance_json TEXT, specialisation TEXT, notes TEXT
     );
     CREATE TABLE IF NOT EXISTS zones (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        nom TEXT NOT NULL, type_zone TEXT DEFAULT 'nectar',
-        latitude REAL, longitude REAL, superficie_ha REAL,
-        flore_principale TEXT, ndvi REAL, potentiel TEXT DEFAULT 'modere', notes TEXT
+        id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
+        type_zone TEXT DEFAULT 'nectar', latitude REAL, longitude REAL,
+        superficie_ha REAL, flore_principale TEXT, ndvi REAL,
+        potentiel TEXT DEFAULT 'modere', notes TEXT
     );
     CREATE TABLE IF NOT EXISTS journal (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
-        action TEXT NOT NULL, details TEXT, utilisateur TEXT DEFAULT 'admin'
+        action TEXT NOT NULL, details TEXT,
+        utilisateur TEXT DEFAULT 'user'
     );
-    CREATE TABLE IF NOT EXISTS settings (
-        key TEXT PRIMARY KEY, value TEXT
-    );
-    """)
-    pwd_hash = hashlib.sha256("admin1234".encode()).hexdigest()
-    c.execute("INSERT OR IGNORE INTO users (username, password_hash, email) VALUES (?, ?, ?)",
-              ("admin", pwd_hash, "admin@apitrack.pro"))
-    _insert_demo_data(c)
-    conn.commit()
-    conn.close()
-
-
-def _insert_demo_data(c):
-    c.execute("SELECT COUNT(*) FROM ruches")
-    if c.fetchone()[0] > 0:
-        return
-    ruches_demo = [
-        ("Zitoun A", "intermissa", "2023-03-15", "Zone Atlas Nord", 34.88, 1.32, "actif"),
-        ("Sahara B", "sahariensis", "2023-04-01", "Zone Jujubiers", 34.85, 1.35, "actif"),
-        ("Atlas C", "hybride", "2022-05-20", "Zone Cèdres", 34.90, 1.28, "actif"),
-        ("Cedre D", "intermissa", "2023-02-10", "Zone Atlas Sud", 34.82, 1.31, "actif"),
-        ("Cedre E", "intermissa", "2024-03-01", "Zone Atlas Nord", 34.89, 1.33, "actif"),
-        ("Oued F", "intermissa", "2024-04-15", "Bord Oued", 34.87, 1.30, "actif"),
-    ]
-    for r in ruches_demo:
-        c.execute("INSERT INTO ruches (nom,race,date_installation,localisation,latitude,longitude,statut) VALUES (?,?,?,?,?,?,?)", r)
-    today = datetime.date.today()
-    for i in [
-        (1, str(today), 28.4, 12, 0.8, 1, "calme", "Excellent couvain"),
-        (2, str(today - datetime.timedelta(days=1)), 25.6, 10, 1.2, 1, "calme", "RAS"),
-        (3, str(today - datetime.timedelta(days=2)), 22.1, 9, 2.4, 0, "nerveuse", "Reine introuvable"),
-        (4, str(today - datetime.timedelta(days=3)), 26.9, 11, 1.1, 1, "très calme", "Top productrice"),
-        (6, str(today - datetime.timedelta(days=1)), 19.2, 7, 3.8, 1, "agressive", "Traitement urgent"),
-    ]:
-        c.execute("INSERT INTO inspections (ruche_id,date_inspection,poids_kg,nb_cadres,varroa_pct,reine_vue,comportement,notes) VALUES (?,?,?,?,?,?,?,?)", i)
-    for r in [
-        (1, "2025-03-01", "miel", 48.0, 17.2, 3.8, None, "A"),
-        (2, "2025-03-01", "miel", 32.0, 17.8, 3.9, None, "A"),
-        (1, "2025-01-15", "pollen", 4.5, None, None, None, "A"),
-        (4, "2025-03-15", "gelée royale", 0.6, None, None, 2.1, "A+"),
-        (1, "2024-09-01", "miel", 62.0, 17.0, 3.7, None, "A"),
-    ]:
-        c.execute("INSERT INTO recoltes (ruche_id,date_recolte,type_produit,quantite_kg,humidite_pct,ph,hda_pct,qualite) VALUES (?,?,?,?,?,?,?,?)", r)
-    c.execute("""INSERT INTO morph_analyses (ruche_id,date_analyse,longueur_aile_mm,largeur_aile_mm,indice_cubital,glossa_mm,tomentum,pigmentation,race_probable,confiance_json,specialisation) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-              (1, str(today), 9.2, 3.1, 2.3, 6.1, 2, "Noir", "intermissa",
-               json.dumps([{"race":"intermissa","confiance":72},{"race":"sahariensis","confiance":18},{"race":"hybride","confiance":8},{"race":"ligustica","confiance":2}]),
-               "Production miel + propolis"))
-    for z in [
-        ("Forêt chênes-lièges", "nectar+pollen", 34.88, 1.31, 120.0, "Quercus suber", 0.72, "élevé"),
-        ("Jujubiers Est", "nectar", 34.86, 1.34, 45.0, "Ziziphus lotus", 0.65, "élevé"),
-        ("Lavande Sud", "pollen", 34.83, 1.30, 18.0, "Lavandula stoechas", 0.58, "modéré"),
-        ("Romarin Ouest", "nectar+pollen", 34.89, 1.28, 30.0, "Rosmarinus officinalis", 0.61, "modéré"),
-    ]:
-        c.execute("INSERT INTO zones (nom,type_zone,latitude,longitude,superficie_ha,flore_principale,ndvi,potentiel) VALUES (?,?,?,?,?,?,?,?)", z)
-    for j in [
-        ("Initialisation base de données", "Données démo insérées", "système"),
-        ("Inspection R07 critique", "Varroa 3.8%", "admin"),
-        ("Récolte enregistrée", "48 kg miel R01", "admin"),
-    ]:
-        c.execute("INSERT INTO journal (action,details,utilisateur) VALUES (?,?,?)", j)
-    c.execute("INSERT OR IGNORE INTO settings VALUES ('rucher_nom','Rucher de l Atlas')")
-    c.execute("INSERT OR IGNORE INTO settings VALUES ('localisation','Tlemcen, Algérie')")
-
-
-def init_db_v3():
-    conn = get_db()
-    c = conn.cursor()
-    c.executescript("""
-    CREATE TABLE IF NOT EXISTS comptabilite (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, date_op TEXT NOT NULL,
-        type_op TEXT NOT NULL, categorie TEXT NOT NULL, description TEXT,
-        montant REAL NOT NULL, ruche_id INTEGER,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE TABLE IF NOT EXISTS taches (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, titre TEXT NOT NULL, description TEXT,
-        ruche_id INTEGER, date_echeance TEXT NOT NULL,
-        priorite TEXT DEFAULT 'normale', statut TEXT DEFAULT 'en_attente',
-        categorie TEXT DEFAULT 'inspection', created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE TABLE IF NOT EXISTS analyses_miel (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
-        date_analyse TEXT NOT NULL, humidite_pct REAL, conductivite_ms REAL,
-        couleur TEXT, cristallisation TEXT, aromes TEXT, origine_florale TEXT,
-        score_qualite INTEGER, label_propose TEXT, ia_analyse TEXT, notes TEXT
-    );
-    CREATE TABLE IF NOT EXISTS alertes_config (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, type_alerte TEXT NOT NULL,
-        seuil REAL, actif INTEGER DEFAULT 1, description TEXT
-    );
-    INSERT OR IGNORE INTO alertes_config VALUES (NULL,'varroa_critique',3.0,1,'Varroa >= 3%');
-    """)
-    conn.commit()
-    conn.close()
-
-
-def init_db_v4():
-    conn = get_db()
-    c = conn.cursor()
-    c.executescript("""
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS reines (
         id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-        mere_id INTEGER REFERENCES reines(id) ON DELETE SET NULL,
-        pere_id INTEGER REFERENCES reines(id) ON DELETE SET NULL,
+        ruche_id INTEGER, mere_id INTEGER, pere_id INTEGER,
         date_naissance TEXT, race TEXT, origine TEXT,
         qualite TEXT DEFAULT 'standard', notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS inspections_vocales (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_inspection TEXT NOT NULL, texte_original TEXT, ia_analyse TEXT,
-        varroa_pct REAL, nb_cadres INTEGER, reine_vue INTEGER,
-        comportement TEXT, poids_kg REAL, notes TEXT,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
+        date_inspection TEXT NOT NULL, texte_original TEXT,
+        ia_analyse TEXT, varroa_pct REAL, nb_cadres INTEGER,
+        reine_vue INTEGER, comportement TEXT, poids_kg REAL, notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS analyses_cadre (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
         date_analyse TEXT NOT NULL, image_base64 TEXT,
-        nb_abeilles INTEGER, reine_detectee INTEGER, maladies_detectees TEXT,
-        varroa_visible INTEGER, couvain_sain_pct REAL,
-        recommandations TEXT, ia_reponse TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        nb_abeilles INTEGER, reine_detectee INTEGER,
+        maladies_detectees TEXT, varroa_visible INTEGER,
+        couvain_sain_pct REAL, recommandations TEXT,
+        ia_reponse TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS transhumances (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_depart TEXT, date_retour TEXT,
-        latitude_dest REAL, longitude_dest REAL, lieu_dest TEXT,
-        potentiel_miel TEXT, recommandation_ia TEXT,
-        statut TEXT DEFAULT 'planifiee', created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
+        date_depart TEXT, date_retour TEXT, latitude_dest REAL,
+        longitude_dest REAL, lieu_dest TEXT, potentiel_miel TEXT,
+        recommandation_ia TEXT, statut TEXT DEFAULT 'planifiee',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS elevage_reines (
         id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
@@ -1101,8 +999,9 @@ def init_db_v4():
         ruche_id INTEGER, numero INTEGER, stade TEXT DEFAULT 'oeuf',
         date_greffe TEXT, date_operculee TEXT, date_emergence TEXT,
         poids_mg REAL, longueur_mm REAL, qualite TEXT DEFAULT 'bonne',
-        statut TEXT DEFAULT 'en_developpement', reine_resultante_id INTEGER,
-        notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        statut TEXT DEFAULT 'en_developpement',
+        reine_resultante_id INTEGER, notes TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS elevage_males (
         id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
@@ -1111,47 +1010,113 @@ def init_db_v4():
         reine_inseminee_id INTEGER, notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-    """)
-    conn.commit()
-    conn.close()
-
-
-def init_db_v5():
-    init_db_v4()
-
-
-def init_db_v6():
-    conn = get_db()
-    c = conn.cursor()
-    c.executescript("""
     CREATE TABLE IF NOT EXISTS questionnaires (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        type_q TEXT NOT NULL,
-        ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-        fiche_n TEXT NOT NULL, num_ruche TEXT NOT NULL,
-        q1_cire TEXT, q1_cire_kg REAL,
-        q1_propolis TEXT, q1_propolis_g REAL,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, type_q TEXT NOT NULL,
+        ruche_id INTEGER, fiche_n TEXT NOT NULL, num_ruche TEXT NOT NULL,
+        q1_cire TEXT, q1_cire_kg REAL, q1_propolis TEXT, q1_propolis_g REAL,
         q1_produit3 TEXT, q1_produit3_kg REAL,
-        q2_resistance TEXT, q2_pertes TEXT,
-        q3_correlation TEXT,
-        q3_cire INTEGER DEFAULT 0, q3_propolis INTEGER DEFAULT 0, q3_produit3 INTEGER DEFAULT 0,
+        q2_resistance TEXT, q2_pertes TEXT, q3_correlation TEXT,
+        q3_cire INTEGER DEFAULT 0, q3_propolis INTEGER DEFAULT 0,
+        q3_produit3 INTEGER DEFAULT 0,
         q4_varroa_signes TEXT, q4_varroa_niveau TEXT,
         q5_loque_signes TEXT, q5_loque_niveau TEXT,
         q6_momies_signes TEXT, q6_momies_niveau TEXT,
         q7_couvain_signes TEXT, q7_couvain_niveau TEXT,
-        q8_hygienique TEXT,
-        q9_traitements TEXT, q9_autre TEXT, q9_nb_traitements TEXT,
-        q10_agressivite TEXT, observations TEXT,
+        q8_hygienique TEXT, q9_traitements TEXT, q9_autre TEXT,
+        q9_nb_traitements TEXT, q10_agressivite TEXT, observations TEXT,
         date_creation TEXT DEFAULT CURRENT_TIMESTAMP
     );
+    INSERT OR IGNORE INTO settings VALUES ('rucher_nom','Mon Rucher');
+    INSERT OR IGNORE INTO settings VALUES ('localisation','');
     """)
     conn.commit()
     conn.close()
 
 
+def get_db():
+    """
+    Retourne la base de l'utilisateur CONNECTÉ.
+    Crée le fichier .db automatiquement si absent.
+    Toutes les pages utilisent cette fonction — isolation totale.
+    """
+    uid = st.session_state.get("user_id")
+    if uid is None:
+        return get_global_db()
+    path = _user_db_path(uid)
+    if not os.path.exists(path):
+        _init_user_db_schema(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    """Initialise la base globale (users) + la base admin (user_id=1)."""
+    conn = get_global_db()
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        email TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    pwd_hash = hashlib.sha256("admin1234".encode()).hexdigest()
+    conn.execute(
+        "INSERT OR IGNORE INTO users (username, password_hash, email) VALUES (?, ?, ?)",
+        ("admin", pwd_hash, "admin@apitrack.pro"))
+    conn.commit()
+    conn.close()
+    _init_user_db_schema(_user_db_path(1))
+    _seed_admin_demo()
+
+
+def _seed_admin_demo():
+    """Données démo pour l'admin (user_id=1) — seulement si base vide."""
+    conn = sqlite3.connect(_user_db_path(1))
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM ruches")
+    if c.fetchone()[0] > 0:
+        conn.close()
+        return
+    ruches_demo = [
+        ("Zitoun A", "intermissa", "2023-03-15", "Zone Atlas Nord", 34.88, 1.32, "actif"),
+        ("Sahara B", "sahariensis", "2023-04-01", "Zone Jujubiers", 34.85, 1.35, "actif"),
+        ("Atlas C", "hybride", "2022-05-20", "Zone Cèdres", 34.90, 1.28, "actif"),
+    ]
+    for r in ruches_demo:
+        c.execute("""INSERT INTO ruches (nom,race,date_installation,localisation,
+            latitude,longitude,statut) VALUES (?,?,?,?,?,?,?)""", r)
+    today = datetime.date.today()
+    for i in [
+        (1, str(today), 28.4, 12, 0.8, 1, "calme", "Excellent couvain"),
+        (2, str(today), 25.6, 10, 1.2, 1, "calme", "RAS"),
+        (3, str(today), 22.1, 9, 2.4, 0, "nerveuse", "Reine introuvable"),
+    ]:
+        c.execute("""INSERT INTO inspections (ruche_id,date_inspection,poids_kg,
+            nb_cadres,varroa_pct,reine_vue,comportement,notes)
+            VALUES (?,?,?,?,?,?,?,?)""", i)
+    conn.commit()
+    conn.close()
+
+
+# Stubs pour compatibilité avec d'anciens appels
+def init_db_v3(): pass
+def init_db_v4(): pass
+def init_db_v5(): pass
+def init_db_v6(): pass
+
+
 def ensure_columns():
-    """Ajoute les colonnes manquantes aux tables existantes (idempotent)."""
-    conn = get_db()
+    """Ajoute les colonnes manquantes à la base de l'utilisateur connecté."""
+    uid = st.session_state.get("user_id")
+    if uid is None:
+        return
+    path = _user_db_path(uid)
+    if not os.path.exists(path):
+        return
+    conn = sqlite3.connect(path)
     c = conn.cursor()
     cols = [
         ("ruches", "vocation_miel", "INTEGER DEFAULT 0"),
@@ -1176,11 +1141,52 @@ def ensure_columns():
     conn.close()
 
 
+def migrer_donnees_existantes():
+    """
+    ONE-SHOT : si apitrack.db contient déjà des données (ancienne version),
+    les transfère dans apitrack_user_1.db (base admin). Ne s'exécute qu'une fois.
+    """
+    if not os.path.exists(GLOBAL_DB):
+        return
+    if os.path.exists(_user_db_path(1)):
+        return
+    conn = sqlite3.connect(GLOBAL_DB)
+    try:
+        row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                            "AND name='ruches'").fetchone()
+        if not row:
+            conn.close()
+            return
+        n = conn.execute("SELECT COUNT(*) FROM ruches").fetchone()[0]
+        if n == 0:
+            conn.close()
+            return
+    except Exception:
+        conn.close()
+        return
+    conn.close()
+    import shutil
+    shutil.copy(GLOBAL_DB, _user_db_path(1))
+    # Nettoie apitrack.db (garde uniquement users)
+    conn = sqlite3.connect(GLOBAL_DB)
+    for tbl in ["ruches", "inspections", "traitements", "recoltes",
+                "morph_analyses", "zones", "journal", "reines",
+                "inspections_vocales", "analyses_cadre", "transhumances",
+                "elevage_reines", "cellules_royales", "elevage_males",
+                "questionnaires", "settings"]:
+        try:
+            conn.execute(f"DROP TABLE IF EXISTS {tbl}")
+        except Exception:
+            pass
+    conn.commit()
+    conn.close()
+
+
 # ════════════════════════════════════════════════════════════════════════════
-# AUTHENTIFICATION & UTILITAIRES
+# AUTHENTIFICATION
 # ════════════════════════════════════════════════════════════════════════════
 def check_login(username, password):
-    conn = get_db()
+    conn = get_global_db()
     pwd_hash = hashlib.sha256(password.encode()).hexdigest()
     user = conn.execute("SELECT * FROM users WHERE username=? AND password_hash=?",
                          (username, pwd_hash)).fetchone()
@@ -1188,8 +1194,29 @@ def check_login(username, password):
     return user
 
 
+def register_user(username, password, email=""):
+    """Crée un nouveau compte + sa base. Retourne user_id ou None si pris."""
+    if not username or not password or len(password) < 4:
+        return None
+    conn = get_global_db()
+    pwd_hash = hashlib.sha256(password.encode()).hexdigest()
+    try:
+        cur = conn.execute("INSERT INTO users (username, password_hash, email) "
+                          "VALUES (?,?,?)", (username, pwd_hash, email))
+        conn.commit()
+        uid = cur.lastrowid
+        conn.close()
+        _init_user_db_schema(_user_db_path(uid))
+        return uid
+    except sqlite3.IntegrityError:
+        conn.close()
+        return None
+
+
 def log_action(action, details="", user=None):
-    u = user or st.session_state.get("username", "système")
+    if st.session_state.get("user_id") is None:
+        return
+    u = user or st.session_state.get("username", "user")
     conn = get_db()
     conn.execute("INSERT INTO journal (action,details,utilisateur) VALUES (?,?,?)",
                  (action, details, u))
@@ -1208,6 +1235,8 @@ def status_badge(varroa):
 
 
 def get_setting(key, default=""):
+    if st.session_state.get("user_id") is None:
+        return default
     conn = get_db()
     row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     conn.close()
@@ -1217,12 +1246,13 @@ def get_setting(key, default=""):
 def login_page():
     col1, col2, col3 = st.columns([1, 1.2, 1])
     with col2:
-        st.markdown("<br><br>", unsafe_allow_html=True)
+        st.markdown("<br>", unsafe_allow_html=True)
         lang_opts = ["🇫🇷 Français", "🇬🇧 English", "🇩🇿 العربية"]
         lang_map = {"fr": 0, "en": 1, "ar": 2}
         choice = st.selectbox("🌐", lang_opts, index=lang_map.get(get_lang(), 0),
-                               key="lang_login", label_visibility="collapsed")
-        new_lang = "ar" if "العربية" in choice else ("en" if "English" in choice else "fr")
+                              key="lang_login", label_visibility="collapsed")
+        new_lang = "ar" if "العربية" in choice \
+            else ("en" if "English" in choice else "fr")
         if new_lang != get_lang():
             st.session_state["langue"] = new_lang
             st.rerun()
@@ -1232,18 +1262,47 @@ def login_page():
             <h1 style='color:#F0F4FF;font-size:2rem;margin:8px 0 4px'>ApiTrack Pro</h1>
             <p style='color:#A8B4CC;font-size:.9rem'>{T('login_subtitle')}</p>
         </div>""", unsafe_allow_html=True)
-        with st.form("login_form"):
-            u = st.text_input(T("login_user"), placeholder="admin")
-            p = st.text_input(T("login_pwd"), type="password", placeholder="••••••••")
-            if st.form_submit_button(T("login_btn"), use_container_width=True):
-                if check_login(u, p):
-                    st.session_state.logged_in = True
-                    st.session_state.username = u
-                    log_action("Connexion", f"Utilisateur {u}")
-                    st.rerun()
-                else:
-                    st.error(T("login_error"))
-        st.caption(T("login_hint"))
+
+        tab_login, tab_register = st.tabs(["🔑 Se connecter", "📝 Créer un compte"])
+
+        with tab_login:
+            with st.form("login_form"):
+                u = st.text_input(T("login_user"), placeholder="admin")
+                p = st.text_input(T("login_pwd"), type="password", placeholder="••••••••")
+                if st.form_submit_button(T("login_btn"), use_container_width=True):
+                    user = check_login(u, p)
+                    if user:
+                        st.session_state.logged_in = True
+                        st.session_state.username = user["username"]
+                        st.session_state.user_id = user["id"]
+                        log_action("Connexion", f"Utilisateur {u}")
+                        st.rerun()
+                    else:
+                        st.error(T("login_error"))
+            st.caption(T("login_hint"))
+
+        with tab_register:
+            with st.form("register_form"):
+                st.info("📝 Chaque apiculteur a **son propre espace isolé** — "
+                        "vos données sont privées et séparées des autres.")
+                new_u = st.text_input("Nom d'utilisateur *")
+                new_e = st.text_input("Email (optionnel)")
+                new_p1 = st.text_input("Mot de passe *", type="password")
+                new_p2 = st.text_input("Confirmer le mot de passe *", type="password")
+                if st.form_submit_button("✅ Créer mon compte", use_container_width=True):
+                    if not new_u or not new_p1:
+                        st.error("Nom d'utilisateur et mot de passe obligatoires.")
+                    elif new_p1 != new_p2:
+                        st.error("Les mots de passe ne correspondent pas.")
+                    elif len(new_p1) < 4:
+                        st.error("Mot de passe : 4 caractères minimum.")
+                    else:
+                        uid = register_user(new_u, new_p1, new_e)
+                        if uid:
+                            st.success(f"✅ Compte **{new_u}** créé. "
+                                       "Connectez-vous dans l'onglet 🔑")
+                        else:
+                            st.error(f"❌ Le nom **{new_u}** est déjà pris.")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1489,9 +1548,11 @@ def ia_call_json(prompt_text, image_bytes=None):
     if "```" in text:
         for p in text.split("```"):
             if p.startswith("json"):
-                text = p[4:].strip(); break
+                text = p[4:].strip()
+                break
             if p.strip().startswith("{"):
-                text = p.strip(); break
+                text = p.strip()
+                break
     m = re.search(r'(\{.*\})', text, re.DOTALL)
     if m:
         try:
@@ -1539,7 +1600,8 @@ def widget_ia_selector():
                              (cfg["key"], new_key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_provider',?)", (sel,))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_model',?)", (sel_m,))
-            conn.commit(); conn.close()
+            conn.commit()
+            conn.close()
             st.success(f"✅ {sel} activé")
             st.rerun()
         if c2.button("🔬 Tester", key="test_ia"):
@@ -1549,7 +1611,8 @@ def widget_ia_selector():
                              (cfg["key"], new_key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_provider',?)", (sel,))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_model',?)", (sel_m,))
-            conn.commit(); conn.close()
+            conn.commit()
+            conn.close()
             with st.spinner("Test..."):
                 r = ia_call("Réponds uniquement : 'OK'")
             if r and "OK" in r:
