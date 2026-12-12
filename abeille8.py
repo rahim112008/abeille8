@@ -2469,14 +2469,13 @@ def page_ruches():
             st.download_button(T("export_csv"),
                                 df.to_csv(index=False).encode("utf-8-sig"),
                                 file_name="ruches.csv", mime="text/csv")
-            # ── Étiquettes PDF ─────────────────────────────────────────
             st.divider()
             st.markdown("#### 🖨️ Étiquettes PDF personnalisées")
             with st.expander("⚙️ Configurer logo & impression", expanded=False):
                 c1, c2 = st.columns(2)
                 rucher_nom_et = c1.text_input(
                     "Nom du rucher (affiché en haut)",
-                    value=get_setting("rucher_nom", "Rucher de l'Atlas"),
+                    value=get_setting("rucher_nom", "Mon Rucher"),
                     key="et_rucher_nom")
                 et_count = c2.selectbox("Étiquettes / page A4", [6, 8, 9, 12],
                     index=3, format_func=lambda n: {6: "6 (2×3)", 8: "8 (2×4)",
@@ -2519,7 +2518,6 @@ def page_ruches():
                             file_name=f"etiquette_{rows[sel_single]['nom'].replace(' ','_')}.pdf",
                             mime="application/pdf",
                             key=f"dl_a5_{rows[sel_single]['id']}")
-            # ── QR par ruche ───────────────────────────────────────────
             st.divider()
             st.markdown("#### 📱 " + T("qr_generer"))
             for r in rows:
@@ -2535,7 +2533,6 @@ def page_ruches():
                             st.download_button(T("qr_download"), data=qr_bytes,
                                 file_name=f"QR_ruche_{r['id']}_{r['nom'].replace(' ','_')}.png",
                                 mime="image/png", key=f"dl_qr_{r['id']}")
-            # ── Éditer vocation ───────────────────────────────────────
             st.divider()
             st.markdown(T("env_editer_titre"))
             for r in rows:
@@ -2583,9 +2580,11 @@ def page_ruches():
                             climat_optimal=?, altitude_optimale_m=? WHERE id=?""",
                             (int(m), int(p), int(g), int(pr), env, flore, sai, cl, alt,
                              r["id"]))
-                        conn.commit(); conn.close()
+                        conn.commit()
+                        conn.close()
                         log_action("Vocation mise à jour", r['nom'])
-                        st.success(T("env_saved")); st.rerun()
+                        st.success(T("env_saved"))
+                        st.rerun()
             st.divider()
             st.markdown(T("supprimer_ruche"))
             del_opts = {f"{r['nom']} (#{r['id']})": r["id"] for r in rows}
@@ -2594,7 +2593,8 @@ def page_ruches():
             if st.button(T("btn_supprimer"), key="del_ruche_btn"):
                 conn = get_db()
                 conn.execute("DELETE FROM ruches WHERE id=?", (del_opts[sel],))
-                conn.commit(); conn.close()
+                conn.commit()
+                conn.close()
                 log_action("Ruche supprimée", sel)
                 st.rerun()
 
@@ -2637,12 +2637,12 @@ def page_ruches():
                         nom, race, str(date_inst), localisation, "actif", notes,
                         int(vm), int(vp), int(vg), int(vr), env, flore, sai, cl, alt))
                     new_id = cur.lastrowid
-                    conn.commit(); conn.close()
+                    conn.commit()
+                    conn.close()
                     log_action("Ruche ajoutée", f"{nom} — ID {new_id} — QR généré")
                     st.session_state["new_ruche_id"] = new_id
                     st.session_state["new_ruche_nom"] = nom
                     st.rerun()
-        # ── QR immédiat ──────────────────────────────────────────────
         if "new_ruche_id" in st.session_state:
             nid = st.session_state["new_ruche_id"]
             nn = st.session_state.get("new_ruche_nom", "")
@@ -2661,8 +2661,7 @@ def page_ruches():
                         file_name=f"QR_ruche_{nid}_{nn.replace(' ','_')}.png",
                         mime="image/png", key=f"dl_new_qr_{nid}")
                     st.info("💡 Imprimez sur étiquette résistante à l'eau "
-                            "(3×3 cm), collez sur la ruche. Ce code reste "
-                            "valable même si vous modifiez la ruche.")
+                            "(3×3 cm), collez sur la ruche.")
             st.divider()
             if st.button("✅ J'ai imprimé le QR — Terminer", key="dismiss_new_qr"):
                 del st.session_state["new_ruche_id"]
@@ -2692,7 +2691,8 @@ def page_inspections():
         ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
         conn.close()
         if not ruches:
-            st.warning("Créez d'abord une ruche."); return
+            st.warning("Créez d'abord une ruche.")
+            return
         with st.form("form_insp", clear_on_submit=True):
             ruche_sel = st.selectbox(T("ruche_label"),
                 [f"{r['nom']} (#{r['id']})" for r in ruches])
@@ -2713,9 +2713,11 @@ def page_inspections():
                     poids_kg, nb_cadres, varroa_pct, reine_vue, comportement, notes)
                     VALUES (?,?,?,?,?,?,?,?)""",
                     (rid, str(date_i), poids, cadres, varroa, int(reine), comp, notes))
-                conn.commit(); conn.close()
+                conn.commit()
+                conn.close()
                 log_action("Inspection", f"Ruche {rid}")
-                st.success("✅ Inspection enregistrée."); st.rerun()
+                st.success("✅ Inspection enregistrée.")
+                st.rerun()
 
 
 def page_traitements():
@@ -2728,8 +2730,10 @@ def page_traitements():
             FROM traitements t LEFT JOIN ruches r ON r.id=t.ruche_id
             ORDER BY t.date_debut DESC""", conn)
         conn.close()
-        if df.empty: st.info(T("no_trait"))
-        else: st.dataframe(df, use_container_width=True, hide_index=True)
+        if df.empty:
+            st.info(T("no_trait"))
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
     with t2:
         conn = get_db()
         ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
@@ -2750,8 +2754,10 @@ def page_traitements():
                     date_fin, produit, pathologie, dose, statut)
                     VALUES (?,?,?,?,?,?,?)""",
                     (rid, str(debut), str(fin), prod, patho, dose, "en_cours"))
-                conn.commit(); conn.close()
-                st.success("✅ Enregistré."); st.rerun()
+                conn.commit()
+                conn.close()
+                st.success("✅ Enregistré.")
+                st.rerun()
 
 
 def page_productions():
@@ -2765,8 +2771,10 @@ def page_productions():
     ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
     conn.close()
     with t1:
-        if df.empty: st.info("—")
-        else: st.dataframe(df, use_container_width=True, hide_index=True)
+        if df.empty:
+            st.info("—")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
     with t2:
         if not df.empty:
             dg = df.groupby(["type_produit", "ruche"])["quantite_kg"].sum().reset_index()
@@ -2789,8 +2797,10 @@ def page_productions():
                 conn.execute("""INSERT INTO recoltes (ruche_id, date_recolte,
                     type_produit, quantite_kg, qualite) VALUES (?,?,?,?,?)""",
                     (rid, str(date_r), type_p, qte, qual))
-                conn.commit(); conn.close()
-                st.success("✅ Enregistré."); st.rerun()
+                conn.commit()
+                conn.close()
+                st.success("✅ Enregistré.")
+                st.rerun()
 
 
 def page_pedigree():
@@ -2849,12 +2859,12 @@ def page_pedigree():
                         VALUES (?,?,?,?,?,?,?)""",
                         (nom_r, ruche_id, race_r, mere_id, pere_id, str(date_n), notes))
                     new_rid = cur.lastrowid
-                    conn.commit(); conn.close()
+                    conn.commit()
+                    conn.close()
                     log_action("Reine ajoutée", f"{nom_r} — ID {new_rid} — QR généré")
                     st.session_state["new_reine_id"] = new_rid
                     st.session_state["new_reine_nom"] = nom_r
                     st.rerun()
-        # ── QR immédiat ──────────────────────────────────────────────
         if "new_reine_id" in st.session_state:
             nid = st.session_state["new_reine_id"]
             nn = st.session_state.get("new_reine_nom", "")
@@ -2938,8 +2948,10 @@ def page_genetique():
         LEFT JOIN morph_analyses m ON m.ruche_id=r.id
         ORDER BY m.date_analyse DESC""", conn)
     conn.close()
-    if df.empty: st.info(T("no_analyse"))
-    else: st.dataframe(df, use_container_width=True, hide_index=True)
+    if df.empty:
+        st.info(T("no_analyse"))
+    else:
+        st.dataframe(df, use_container_width=True, hide_index=True)
 
 
 def page_flore():
@@ -3039,7 +3051,8 @@ def page_carto():
     df = pd.read_sql_query("SELECT * FROM zones", conn)
     conn.close()
     if df.empty:
-        st.info("Aucune zone."); return
+        st.info("Aucune zone.")
+        return
     if FOLIUM_OK:
         m = folium.Map(location=[df["latitude"].mean(), df["longitude"].mean()],
                         zoom_start=11)
@@ -3063,7 +3076,8 @@ def page_admin():
             conn = get_db()
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('rucher_nom',?)",
                          (nom,))
-            conn.commit(); conn.close()
+            conn.commit()
+            conn.close()
             st.success("✅ Sauvegardé.")
     with t2:
         widget_ia_selector()
@@ -3073,17 +3087,45 @@ def page_admin():
             if st.form_submit_button("🔐 Changer"):
                 if new_pwd:
                     h = hashlib.sha256(new_pwd.encode()).hexdigest()
-                    conn = get_db()
-                    conn.execute("UPDATE users SET password_hash=? WHERE username=?",
-                                 (h, st.session_state.get("username", "admin")))
-                    conn.commit(); conn.close()
+                    conn = get_global_db()
+                    conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                                 (h, st.session_state.get("user_id", 1)))
+                    conn.commit()
+                    conn.close()
                     st.success("✅ Mot de passe mis à jour.")
     with t4:
-        if os.path.exists(DB_PATH):
-            with open(DB_PATH, "rb") as f:
-                st.download_button("💾 Télécharger la base", f.read(),
-                    file_name=f"backup_{datetime.date.today()}.db",
-                    mime="application/octet-stream")
+        st.markdown("#### 💾 Ma base de données personnelle")
+        uid = st.session_state.get("user_id", 0)
+        user_db_path = _user_db_path(uid)
+        if os.path.exists(user_db_path):
+            with open(user_db_path, "rb") as f:
+                st.download_button(
+                    "⬇️ Télécharger MON backup",
+                    f.read(),
+                    file_name=f"apitrack_{st.session_state.get('username','user')}_"
+                              f"{datetime.date.today()}.db",
+                    mime="application/octet-stream",
+                    use_container_width=True,
+                )
+            size_mb = os.path.getsize(user_db_path) / (1024 * 1024)
+            st.caption(f"Taille : {size_mb:.2f} Mo — Vos données uniquement")
+
+        st.divider()
+        st.markdown("#### 📤 Restaurer une sauvegarde")
+        st.warning("⚠️ Sur Streamlit Cloud, la base est **éphémère**. "
+                   "Téléchargez votre backup régulièrement.")
+        uploaded_db = st.file_uploader("Choisir un fichier .db",
+                                        type=["db"], key="db_restore")
+        if uploaded_db:
+            if st.button("⚠️ Restaurer (écrase la base actuelle)",
+                          type="primary", key="db_restore_btn"):
+                if os.path.exists(user_db_path):
+                    bak = f"{user_db_path}.bak_{datetime.datetime.now():%Y%m%d_%H%M%S}"
+                    os.rename(user_db_path, bak)
+                with open(user_db_path, "wb") as f:
+                    f.write(uploaded_db.getvalue())
+                st.success("✅ Base restaurée. L'application va redémarrer.")
+                st.rerun()
 
 
 def page_elevage_reines():
@@ -3094,21 +3136,27 @@ def page_elevage_reines():
         conn = get_db()
         df = pd.read_sql_query("SELECT * FROM elevage_reines ORDER BY date_greffe DESC", conn)
         conn.close()
-        if df.empty: st.info("—")
-        else: st.dataframe(df, use_container_width=True, hide_index=True)
+        if df.empty:
+            st.info("—")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
     with t2:
         conn = get_db()
         df = pd.read_sql_query("SELECT * FROM elevage_males ORDER BY date_debut DESC", conn)
         conn.close()
-        if df.empty: st.info("—")
-        else: st.dataframe(df, use_container_width=True, hide_index=True)
+        if df.empty:
+            st.info("—")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
     with t3:
         st.markdown(T("cellules_title"))
         conn = get_db()
         df = pd.read_sql_query("SELECT * FROM cellules_royales ORDER BY date_greffe DESC", conn)
         conn.close()
-        if df.empty: st.info("—")
-        else: st.dataframe(df, use_container_width=True, hide_index=True)
+        if df.empty:
+            st.info("—")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -3154,7 +3202,8 @@ def render_sidebar():
         new_lang = "ar" if "العربية" in choice \
             else ("en" if "English" in choice else "fr")
         if new_lang != get_lang():
-            st.session_state["langue"] = new_lang; st.rerun()
+            st.session_state["langue"] = new_lang
+            st.rerun()
         st.divider()
         current = st.session_state.get("page", "dashboard")
         nav_items = [
@@ -3183,20 +3232,21 @@ def render_sidebar():
             if st.button(T(lbl_key), use_container_width=True,
                           type="primary" if key == current else "secondary",
                           key=f"nav_{key}"):
-                st.session_state.page = key; st.rerun()
+                st.session_state.page = key
+                st.rerun()
         st.divider()
         st.caption(f"👤 {st.session_state.get('username', 'admin')}")
         if st.button(T("logout"), use_container_width=True):
-            st.session_state.logged_in = False
-            st.session_state.page = "dashboard"
+            for k in ["logged_in", "username", "user_id", "page",
+                      "new_ruche_id", "new_ruche_nom",
+                      "new_reine_id", "new_reine_nom", "pdf_planche"]:
+                st.session_state.pop(k, None)
             st.rerun()
 
 
 def main():
+    migrer_donnees_existantes()
     init_db()
-    init_db_v3()
-    init_db_v4()
-    init_db_v6()
     ensure_columns()
     inject_css()
     inject_rtl_css()
@@ -3205,7 +3255,8 @@ def main():
     if "page" not in st.session_state:
         st.session_state.page = "dashboard"
     if not st.session_state.get("logged_in"):
-        login_page(); return
+        login_page()
+        return
     render_sidebar()
     page_key = st.session_state.get("page", "dashboard")
     fn = PAGES_MAP.get(page_key, PAGES_MAP["dashboard"])
@@ -3219,5 +3270,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()                             
+    main()    
 
