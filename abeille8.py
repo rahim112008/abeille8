@@ -2,12 +2,8 @@
 """
 ApiTrack Pro – Application de gestion apicole professionnelle
 Streamlit + Python + SQLite
-Fonctionnalités ajoutées :
-- Assistant vocal d'inspection (reconnaissance vocale + extraction IA)
-- Pedigree & sélection des reines (arbre généalogique)
-- Scanner de cadre IA (détection maladies, comptage abeilles, reine)
-- Prédiction de transhumance sur carte satellite (recherche de ville)
-- Photogrammétrie, import CSV, géocodage, etc.
+Fonctionnalités : IA multi-fournisseurs, QR codes, vocation des ruches,
+questionnaire apiculteur (FR/EN/AR), pedigree, morphométrie, transhumance.
 """
 
 import streamlit as st
@@ -19,12 +15,14 @@ import json
 import os
 import datetime
 from pathlib import Path
+import base64
+import urllib.request
+import urllib.parse
+import re
 
-# ── Plotly (graphiques) ──────────────────────────────────────────────────────
 import plotly.express as px
 import plotly.graph_objects as go
 
-# ── Folium (cartographie) ────────────────────────────────────────────────────
 try:
     import folium
     from streamlit_folium import st_folium
@@ -32,48 +30,37 @@ try:
 except ImportError:
     FOLIUM_OK = False
 
-# ── TensorFlow (optionnel – deep learning) ───────────────────────────────────
-try:
-    import tensorflow as tf
-    TF_OK = True
-except ImportError:
-    TF_OK = False
-
-# ── SentinelHub (optionnel) ──────────────────────────────────────────────────
-try:
-    from sentinelhub import SHConfig, BBox, CRS, DataCollection, SentinelHubRequest
-    SH_OK = True
-except ImportError:
-    SH_OK = False
-
-# ── Anthropic (IA gratuite via Claude) ───────────────────────────────────────
 try:
     import anthropic
     ANTHROPIC_OK = True
 except ImportError:
     ANTHROPIC_OK = False
 
-# ── Base64 pour upload images ─────────────────────────────────────────────────
-import base64
-
-# ── OpenCV pour la photogrammétrie ───────────────────────────────────────────
 try:
     import cv2
-    import numpy as np
     CV2_OK = True
 except ImportError:
     CV2_OK = False
 
-# ── Requêtes HTTP pour géocodage ─────────────────────────────────────────────
-import urllib.request
-import urllib.parse
-import re
+try:
+    import qrcode
+    from io import BytesIO as _BytesIO_QR
+    QR_OK = True
+except ImportError:
+    QR_OK = False
+
+try:
+    from pyzbar.pyzbar import decode as qr_decode
+    from PIL import Image as PILImage
+    from io import BytesIO as _BytesIO_QRSCAN
+    QR_SCAN_OK = True
+except ImportError:
+    QR_SCAN_OK = False
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# SYSTÈME BILINGUE — ARABE / FRANÇAIS
+# TRADUCTIONS — FR / EN / AR
 # ════════════════════════════════════════════════════════════════════════════
-
 TRANSLATIONS = {
     "en": {
         "app_name": "ApiTrack Pro", "app_subtitle": "Beekeeping Management",
@@ -88,6 +75,7 @@ TRANSLATIONS = {
         "nav_alertes": "⚠️ Alerts", "nav_journal": "📋 Activity Log",
         "nav_admin": "⚙️ Administration",
         "nav_elevage_reines": "👑 Queen Rearing", "nav_cellules_royales": "🔬 Royal Cells",
+        "nav_scanner_qr": "📱 QR Scanner", "nav_questionnaire": "📋 Beekeeper Questionnaire",
         "login_user": "Username", "login_pwd": "Password",
         "login_btn": "Sign In",
         "login_error": "Incorrect credentials. (Demo: admin / admin1234)",
@@ -186,6 +174,136 @@ TRANSLATIONS = {
         "methode_elevage": "Rearing Method",
         "ruche_eleveuse": "Starter/Finisher Hive",
         "ruche_donneuse": "Donor Hive",
+        # QR
+        "qr_titre": "## 📱 Scan a hive QR code",
+        "qr_sous_titre": "Scan the tag on the hive to display its full record.",
+        "qr_camera": "📷 Camera", "qr_importer": "🖼️ Upload image",
+        "qr_take_photo": "Scan the QR code",
+        "qr_upload": "Choose a QR photo",
+        "qr_no_detect": "No QR code detected. Get closer or improve lighting.",
+        "qr_detected": "✅ QR detected: `{code}`",
+        "qr_not_recognized": "QR not recognized as an ApiTrack hive.",
+        "qr_generer": "📱 Generate QR",
+        "qr_download": "⬇️ Download QR (PNG)",
+        "qr_introuvable": "❌ Hive ID {id} not found.",
+        "qr_install_hint": "⚠️ Install `qrcode[pil]` + `pyzbar` + `pillow`",
+        # Vocation
+        "vocation_titre": "🎯 Hive vocation",
+        "vocation_miel": "🍯 Honey", "vocation_pollen": "🌼 Pollen",
+        "vocation_gelee": "👑 Royal jelly", "vocation_propolis": "🟤 Propolis",
+        "vocation_non_definie": "_Vocation not set — click ✏️ in the hive list._",
+        "env_titre": "🌍 Optimal environment",
+        "env_paysage": "🌳 Landscape", "env_climat": "🌡️ Climate",
+        "env_altitude": "⛰️ Altitude", "env_saison_pic": "🗓️ Production peak",
+        "env_flore": "🌿 Associated flora",
+        "env_editer_titre": "### ✏️ Edit vocation & environment",
+        "env_save": "💾 Save", "env_saved": "✅ Vocation saved.",
+        "env_choice_paysage": "🌳 Environment type",
+        "env_choice_climat": "🌡️ Climate",
+        "env_choice_altitude": "⛰️ Optimal altitude",
+        "env_choice_saison": "🗓️ Production peak",
+        "env_choice_flore": "🌿 Dominant melliferous flora",
+        "env_section": "🌍 Optimal environment (most productive)",
+        "vocation_section": "🎯 Hive vocation",
+        # Questionnaire
+        "q_title": "## 📋 Beekeeper Questionnaire",
+        "q_subtitle": "Checkbox entry — one form per hive / colony",
+        "q_tab_new": "➕ New questionnaire",
+        "q_tab_list": "📋 Questionnaires",
+        "q_tab_stats": "📊 Statistics",
+        "q_type_label": "Questionnaire type",
+        "q_type_miel": "Q1 — Wax · Propolis · Honey",
+        "q_type_pollen": "Q2 — Wax · Propolis · Pollen",
+        "q_type_gelee": "Q3 — Wax · Propolis · Royal Jelly",
+        "q_fiche_n": "Form No.", "q_num_ruche": "Hive / colony No.",
+        "q_lier_ruche": "Link to an existing hive (optional)",
+        "q_none": "— None —",
+        "q_q1_title": "**Q1. Production level (one box per product)**",
+        "q_q1_cire": "Wax", "q_q1_propolis": "Propolis",
+        "q_q1_miel": "Honey", "q_q1_pollen": "Pollen (trap)",
+        "q_q1_gelee": "Royal jelly",
+        "q_q1_faible_cire": "Low (< 0.5 kg)", "q_q1_moyen_cire": "Medium (0.5–1 kg)",
+        "q_q1_fort_cire": "High (> 1 kg)",
+        "q_q1_faible_propolis": "Low (< 50 g)", "q_q1_moyen_propolis": "Medium (50–150 g)",
+        "q_q1_fort_propolis": "High (> 150 g)",
+        "q_q1_faible_miel": "Low (< 10 kg)", "q_q1_moyen_miel": "Medium (10–20 kg)",
+        "q_q1_fort_miel": "High (> 20 kg)",
+        "q_q1_faible_pollen": "Low (< 1 kg)", "q_q1_moyen_pollen": "Medium (1–3 kg)",
+        "q_q1_fort_pollen": "High (> 3 kg)",
+        "q_q1_faible_gelee": "Low (< 100 g)", "q_q1_moyen_gelee": "Medium (100–300 g)",
+        "q_q1_fort_gelee": "High (> 300 g)",
+        "q_q1_qte_cire": "Estimated wax quantity (kg)",
+        "q_q1_qte_propolis": "Estimated propolis quantity (g)",
+        "q_q1_qte_produit3": "Estimated {produit} quantity (kg)",
+        "q_q2_title": "**Q2. Overall disease resistance**",
+        "q_q2_faible": "Low", "q_q2_moyenne": "Medium", "q_q2_forte": "High",
+        "q_q2_pertes_title": "Colony losses (last 12 months)",
+        "q_q2_pertes_lt10": "< 10%", "q_q2_pertes_10_30": "10–30%",
+        "q_q2_pertes_gt30": "> 30%",
+        "q_q3_title": "**Q3. Are strongest producers also most resistant?**",
+        "q_q3_oui": "Yes", "q_q3_non": "No",
+        "q_q3_aucune": "No relationship", "q_q3_ne_sait_pas": "Don't know",
+        "q_q3_si_oui": "If yes, mainly for (multiple allowed)",
+        "q_q4_title": "**Q4. Varroa: observed signs**",
+        "q_q4_varroas_visibles": "Visible varroa on bees",
+        "q_q4_chute_lange": "Heavy varroa drop on board",
+        "q_q4_ailes_deformees": "Deformed wings, short abdomen",
+        "q_q4_couvain_mosaique": "Patchy brood, pierced cappings",
+        "q_q4_affaiblissement": "Sudden weakening in late summer",
+        "q_q4_niveau_title": "Infestation level",
+        "q_q4_absent": "Absent", "q_q4_faible": "Low",
+        "q_q4_moyen": "Medium", "q_q4_fort": "High",
+        "q_q5_title": "**Q5. Foulbrood: brood signs**",
+        "q_q5_mosaique": "Irregular brood pattern",
+        "q_q5_opercules": "Sunken, dark or pierced cappings",
+        "q_q5_larve_filante": "Ropy larva (match test)",
+        "q_q5_larves_jaunes": "Yellowish twisted larvae",
+        "q_q5_odeur": "Unpleasant odour",
+        "q_q5_ecailles": "Dry scales stuck in cells",
+        "q_q6_title": "**Q6. Mummified larvae (chalkbrood)**",
+        "q_q6_momies_blanches": "White hard mummies (chalk)",
+        "q_q6_momies_grises": "Grey to black mummies",
+        "q_q6_momies_plateau": "Mummies on board or entrance",
+        "q_q6_printemps": "More frequent in spring / humidity",
+        "q_q7_title": "**Q7. Deformed or abnormal brood**",
+        "q_q7_larves_deformees": "Deformed or misplaced larvae",
+        "q_q7_larves_sac": "Sac-like larvae, head raised",
+        "q_q7_nymphes_mortes": "Dead pupae, chilled brood",
+        "q_q7_cellules_vides": "Scattered empty cells",
+        "q_q7_abeilles_malformees": "Deformed young bees",
+        "q_q8_title": "**Q8. Hygienic behaviour**",
+        "q_q8_faible": "Low — dead brood left over a week",
+        "q_q8_moyen": "Medium — partial cleaning within days",
+        "q_q8_fort": "High — cells cleaned in under 48 h",
+        "q_q9_title": "**Q9. Treatments used**",
+        "q_q9_aucun": "No treatment",
+        "q_q9_chimiques": "Chemical (amitraz, fluvalinate…)",
+        "q_q9_acides": "Organic acids (oxalic, formic)",
+        "q_q9_thymol": "Thymol, essential oils, plants",
+        "q_q9_autre": "Other (specify)",
+        "q_q9_autre_label": "Specify treatment",
+        "q_q9_nb_title": "Number of treatments per year",
+        "q_q9_nb_0": "0", "q_q9_nb_1": "1", "q_q9_nb_2": "2", "q_q9_nb_3p": "3 or more",
+        "q_q10_title": "**Q10. Colony aggressiveness**",
+        "q_q10_douce": "Gentle", "q_q10_moyenne": "Medium",
+        "q_q10_agressive": "Aggressive",
+        "q_observations": "Beekeeper observations",
+        "q_btn_save": "💾 Save questionnaire",
+        "q_saved_ok": "✅ Questionnaire saved (form {fiche} / hive {ruche}).",
+        "q_required_fiche": "⚠️ Form number and hive number required.",
+        "q_no_data": "No questionnaire recorded yet.",
+        "q_list_fiche": "Form", "q_list_ruche": "Hive",
+        "q_list_type": "Type", "q_list_date": "Date",
+        "q_list_q1_cire": "Q1 Wax", "q_list_q2": "Q2 Resistance",
+        "q_list_q4": "Q4 Varroa", "q_list_q10": "Q10 Aggressiveness",
+        "q_delete": "🗑️ Delete this questionnaire",
+        "q_export_csv": "⬇️ Export CSV",
+        "q_stats_title": "### 📊 Global statistics",
+        "q_stats_total": "Total questionnaires",
+        "q_stats_by_type": "Breakdown by type",
+        "q_stats_production": "Production level distribution",
+        "q_stats_resistance": "Resistance distribution",
+        "q_stats_varroa": "Varroa level distribution",
     },
     "fr": {
         "app_name": "ApiTrack Pro", "app_subtitle": "Gestion Apicole",
@@ -200,6 +318,7 @@ TRANSLATIONS = {
         "nav_alertes": "⚠️ Alertes", "nav_journal": "📋 Journal",
         "nav_admin": "⚙️ Administration",
         "nav_elevage_reines": "👑 Élevage reines", "nav_cellules_royales": "🔬 Cellules royales",
+        "nav_scanner_qr": "📱 Scanner QR", "nav_questionnaire": "📋 Questionnaire apiculteur",
         "login_user": "Identifiant", "login_pwd": "Mot de passe",
         "login_btn": "Se connecter",
         "login_error": "Identifiants incorrects. (Démo : admin / admin1234)",
@@ -258,10 +377,10 @@ TRANSLATIONS = {
         "genetique_title": "## 📊 Génétique & Sélection",
         "flore_title": "## 🌿 Flore mellifère — Calendrier",
         "scanner_title": "## 📸 Scanner de Cadre - Détection IA",
-        "transhu_title": "## 🚚 Prédiction de Transhumance - Analyse complète de zone",
+        "transhu_title": "## 🚚 Prédiction de Transhumance",
         "vocal_title": "## 🎤 Assistant Vocal d'Inspection",
-        "morpho_title": "## 🧬 Morphométrie IA — Classification raciale",
-        "carto_title": "## 🗺️ Cartographie — Zones mellifères + Analyse IA",
+        "morpho_title": "## 🧬 Morphométrie IA",
+        "carto_title": "## 🗺️ Cartographie — Zones mellifères",
         "admin_title": "## ⚙️ Administration",
         "tab_profil": "🏠 Profil rucher", "tab_ia": "🤖 Clé API IA",
         "tab_pwd": "🔐 Mot de passe", "tab_db": "💾 Base de données",
@@ -298,6 +417,134 @@ TRANSLATIONS = {
         "methode_elevage": "Méthode d'élevage",
         "ruche_eleveuse": "Ruche éleveuse",
         "ruche_donneuse": "Ruche donneuse",
+        "qr_titre": "## 📱 Scanner un QR code de ruche",
+        "qr_sous_titre": "Scannez l'étiquette collée sur la ruche pour afficher sa fiche complète.",
+        "qr_camera": "📷 Caméra", "qr_importer": "🖼️ Importer une image",
+        "qr_take_photo": "Scannez le QR code",
+        "qr_upload": "Choisir une photo du QR code",
+        "qr_no_detect": "Aucun QR code détecté. Rapprochez-vous ou améliorez l'éclairage.",
+        "qr_detected": "✅ QR détecté : `{code}`",
+        "qr_not_recognized": "QR non reconnu comme une ruche ApiTrack.",
+        "qr_generer": "📱 Générer QR",
+        "qr_download": "⬇️ Télécharger le QR (PNG)",
+        "qr_introuvable": "❌ Ruche ID {id} introuvable.",
+        "qr_install_hint": "⚠️ Installez `qrcode[pil]` + `pyzbar` + `pillow`",
+        "vocation_titre": "🎯 Vocation de la ruche",
+        "vocation_miel": "🍯 Miel", "vocation_pollen": "🌼 Pollen",
+        "vocation_gelee": "👑 Gelée royale", "vocation_propolis": "🟤 Propolis",
+        "vocation_non_definie": "_Vocation non définie — cliquez sur ✏️ dans la liste des ruches._",
+        "env_titre": "🌍 Environnement optimal",
+        "env_paysage": "🌳 Paysage", "env_climat": "🌡️ Climat",
+        "env_altitude": "⛰️ Altitude", "env_saison_pic": "🗓️ Pic de production",
+        "env_flore": "🌿 Flore associée",
+        "env_editer_titre": "### ✏️ Éditer la vocation & l'environnement",
+        "env_save": "💾 Enregistrer", "env_saved": "✅ Vocation enregistrée.",
+        "env_choice_paysage": "🌳 Type d'environnement",
+        "env_choice_climat": "🌡️ Climat",
+        "env_choice_altitude": "⛰️ Altitude optimale",
+        "env_choice_saison": "🗓️ Pic de production",
+        "env_choice_flore": "🌿 Flore mellifère dominante",
+        "env_section": "🌍 Environnement optimal (là où elle est la plus productive)",
+        "vocation_section": "🎯 Vocation de la ruche",
+        "q_title": "## 📋 Questionnaire apiculteur",
+        "q_subtitle": "Saisie à cocher — une fiche par ruche / colonie",
+        "q_tab_new": "➕ Nouveau questionnaire",
+        "q_tab_list": "📋 Questionnaires",
+        "q_tab_stats": "📊 Statistiques",
+        "q_type_label": "Type de questionnaire",
+        "q_type_miel": "Q1 — Cire · Propolis · Miel",
+        "q_type_pollen": "Q2 — Cire · Propolis · Pollen",
+        "q_type_gelee": "Q3 — Cire · Propolis · Gelée royale",
+        "q_fiche_n": "Fiche n°", "q_num_ruche": "N° ruche / colonie",
+        "q_lier_ruche": "Lier à une ruche existante (facultatif)",
+        "q_none": "— Aucune —",
+        "q_q1_title": "**Q1. Niveau de production (1 seule case par produit)**",
+        "q_q1_cire": "Cire", "q_q1_propolis": "Propolis",
+        "q_q1_miel": "Miel", "q_q1_pollen": "Pollen (trappe)",
+        "q_q1_gelee": "Gelée royale",
+        "q_q1_faible_cire": "Faible (< 0,5 kg)", "q_q1_moyen_cire": "Moyen (0,5 à 1 kg)",
+        "q_q1_fort_cire": "Fort (> 1 kg)",
+        "q_q1_faible_propolis": "Faible (< 50 g)", "q_q1_moyen_propolis": "Moyen (50 à 150 g)",
+        "q_q1_fort_propolis": "Fort (> 150 g)",
+        "q_q1_faible_miel": "Faible (< 10 kg)", "q_q1_moyen_miel": "Moyen (10 à 20 kg)",
+        "q_q1_fort_miel": "Fort (> 20 kg)",
+        "q_q1_faible_pollen": "Faible (< 1 kg)", "q_q1_moyen_pollen": "Moyen (1 à 3 kg)",
+        "q_q1_fort_pollen": "Fort (> 3 kg)",
+        "q_q1_faible_gelee": "Faible (< 100 g)", "q_q1_moyen_gelee": "Moyen (100 à 300 g)",
+        "q_q1_fort_gelee": "Fort (> 300 g)",
+        "q_q1_qte_cire": "Quantité estimée cire (kg)",
+        "q_q1_qte_propolis": "Quantité estimée propolis (g)",
+        "q_q1_qte_produit3": "Quantité estimée {produit} (kg)",
+        "q_q2_title": "**Q2. Résistance générale aux maladies**",
+        "q_q2_faible": "Faible", "q_q2_moyenne": "Moyenne", "q_q2_forte": "Forte",
+        "q_q2_pertes_title": "Pertes de colonies (12 derniers mois)",
+        "q_q2_pertes_lt10": "< 10 %", "q_q2_pertes_10_30": "10 à 30 %",
+        "q_q2_pertes_gt30": "> 30 %",
+        "q_q3_title": "**Q3. Les colonies productrices sont-elles les plus résistantes ?**",
+        "q_q3_oui": "Oui", "q_q3_non": "Non",
+        "q_q3_aucune": "Aucune relation observée", "q_q3_ne_sait_pas": "Ne sait pas",
+        "q_q3_si_oui": "Si oui, surtout pour (plusieurs cases possibles)",
+        "q_q4_title": "**Q4. Varroa : signes observés**",
+        "q_q4_varroas_visibles": "Varroas visibles sur les abeilles",
+        "q_q4_chute_lange": "Forte chute de varroas sur le lange",
+        "q_q4_ailes_deformees": "Ailes déformées, abdomen raccourci",
+        "q_q4_couvain_mosaique": "Couvain en mosaïque, opercules percés",
+        "q_q4_affaiblissement": "Affaiblissement brutal en fin d'été",
+        "q_q4_niveau_title": "Niveau d'infestation",
+        "q_q4_absent": "Absent", "q_q4_faible": "Faible",
+        "q_q4_moyen": "Moyen", "q_q4_fort": "Fort",
+        "q_q5_title": "**Q5. Loque : signes sur le couvain**",
+        "q_q5_mosaique": "Couvain en mosaïque",
+        "q_q5_opercules": "Opercules affaissés, foncés ou percés",
+        "q_q5_larve_filante": "Larve filante (test de l'allumette)",
+        "q_q5_larves_jaunes": "Larves jaunâtres et tordues",
+        "q_q5_odeur": "Odeur désagréable",
+        "q_q5_ecailles": "Écailles sèches collées aux cellules",
+        "q_q6_title": "**Q6. Larves momifiées (couvain plâtré)**",
+        "q_q6_momies_blanches": "Momies blanches et dures (craie)",
+        "q_q6_momies_grises": "Momies grises à noires",
+        "q_q6_momies_plateau": "Momies sur le plateau ou à l'entrée",
+        "q_q6_printemps": "Plus fréquentes au printemps / humidité",
+        "q_q7_title": "**Q7. Couvain déformé ou anormal**",
+        "q_q7_larves_deformees": "Larves déformées ou mal placées",
+        "q_q7_larves_sac": "Larves en sac, tête relevée",
+        "q_q7_nymphes_mortes": "Nymphes mortes, couvain refroidi",
+        "q_q7_cellules_vides": "Cellules vides dispersées",
+        "q_q7_abeilles_malformees": "Jeunes abeilles malformées",
+        "q_q8_title": "**Q8. Comportement hygiénique**",
+        "q_q8_faible": "Faible — couvain mort laissé > 1 semaine",
+        "q_q8_moyen": "Moyen — nettoyage partiel en quelques jours",
+        "q_q8_fort": "Fort — cellules nettoyées < 48 h",
+        "q_q9_title": "**Q9. Traitements utilisés**",
+        "q_q9_aucun": "Aucun traitement",
+        "q_q9_chimiques": "Chimiques (amitraze, fluvalinate…)",
+        "q_q9_acides": "Acides organiques (oxalique, formique)",
+        "q_q9_thymol": "Thymol, huiles essentielles, plantes",
+        "q_q9_autre": "Autre (à préciser)",
+        "q_q9_autre_label": "Précisez le traitement",
+        "q_q9_nb_title": "Nombre de traitements par an",
+        "q_q9_nb_0": "0", "q_q9_nb_1": "1", "q_q9_nb_2": "2", "q_q9_nb_3p": "3 ou plus",
+        "q_q10_title": "**Q10. Agressivité de la colonie**",
+        "q_q10_douce": "Douce — peu de fumée, abeilles calmes",
+        "q_q10_moyenne": "Moyenne — quelques piqûres, nerveuses",
+        "q_q10_agressive": "Agressive — attaques en masse",
+        "q_observations": "Observations ou remarques de l'apiculteur",
+        "q_btn_save": "💾 Enregistrer le questionnaire",
+        "q_saved_ok": "✅ Questionnaire enregistré (fiche {fiche} / ruche {ruche}).",
+        "q_required_fiche": "⚠️ Le numéro de fiche et de ruche sont obligatoires.",
+        "q_no_data": "Aucun questionnaire enregistré.",
+        "q_list_fiche": "Fiche", "q_list_ruche": "Ruche",
+        "q_list_type": "Type", "q_list_date": "Date",
+        "q_list_q1_cire": "Q1 Cire", "q_list_q2": "Q2 Résistance",
+        "q_list_q4": "Q4 Varroa", "q_list_q10": "Q10 Agressivité",
+        "q_delete": "🗑️ Supprimer ce questionnaire",
+        "q_export_csv": "⬇️ Exporter CSV",
+        "q_stats_title": "### 📊 Statistiques globales",
+        "q_stats_total": "Total questionnaires",
+        "q_stats_by_type": "Répartition par type",
+        "q_stats_production": "Répartition des niveaux de production",
+        "q_stats_resistance": "Répartition de la résistance",
+        "q_stats_varroa": "Répartition des niveaux de varroa",
     },
     "ar": {
         "app_name": "ApiTrack Pro", "app_subtitle": "إدارة النحل",
@@ -312,6 +559,7 @@ TRANSLATIONS = {
         "nav_alertes": "⚠️ التنبيهات", "nav_journal": "📋 السجل",
         "nav_admin": "⚙️ الإدارة",
         "nav_elevage_reines": "👑 تربية الملكات", "nav_cellules_royales": "🔬 الخلايا الملكية",
+        "nav_scanner_qr": "📱 مسح QR", "nav_questionnaire": "📋 استبيان النحال",
         "login_user": "اسم المستخدم", "login_pwd": "كلمة المرور",
         "login_btn": "تسجيل الدخول",
         "login_error": "بيانات خاطئة. (تجريبي: admin / admin1234)",
@@ -370,10 +618,10 @@ TRANSLATIONS = {
         "genetique_title": "## 📊 علم الوراثة والانتقاء",
         "flore_title": "## 🌿 النباتات الرحيقية — التقويم",
         "scanner_title": "## 📸 مسح الإطار - الكشف بالذكاء الاصطناعي",
-        "transhu_title": "## 🚚 التنبؤ بالترحال - تحليل شامل للمنطقة",
+        "transhu_title": "## 🚚 التنبؤ بالترحال",
         "vocal_title": "## 🎤 المساعد الصوتي للتفتيش",
-        "morpho_title": "## 🧬 القياس الشكلي بالذكاء الاصطناعي — تصنيف السلالات",
-        "carto_title": "## 🗺️ الخرائط — المناطق الرحيقية + تحليل الذكاء الاصطناعي",
+        "morpho_title": "## 🧬 القياس الشكلي بالذكاء الاصطناعي",
+        "carto_title": "## 🗺️ الخرائط — المناطق الرحيقية",
         "admin_title": "## ⚙️ الإدارة",
         "tab_profil": "🏠 ملف المنحل", "tab_ia": "🤖 مفتاح الذكاء الاصطناعي",
         "tab_pwd": "🔐 كلمة المرور", "tab_db": "💾 قاعدة البيانات",
@@ -410,7 +658,134 @@ TRANSLATIONS = {
         "methode_elevage": "طريقة التربية",
         "ruche_eleveuse": "الخلية المرباة",
         "ruche_donneuse": "الخلية المانحة",
-    }
+        "qr_titre": "## 📱 مسح رمز QR لخلية",
+        "qr_sous_titre": "امسح البطاقة الملصقة على الخلية لعرض ملفها الكامل.",
+        "qr_camera": "📷 الكاميرا", "qr_importer": "🖼️ تحميل صورة",
+        "qr_take_photo": "امسح رمز QR",
+        "qr_upload": "اختر صورة رمز QR",
+        "qr_no_detect": "لم يتم اكتشاف رمز QR.",
+        "qr_detected": "✅ تم اكتشاف QR: `{code}`",
+        "qr_not_recognized": "QR غير معروف كخلية ApiTrack.",
+        "qr_generer": "📱 إنشاء QR",
+        "qr_download": "⬇️ تنزيل QR (PNG)",
+        "qr_introuvable": "❌ الخلية ID {id} غير موجودة.",
+        "qr_install_hint": "⚠️ ثبّت `qrcode[pil]` + `pyzbar` + `pillow`",
+        "vocation_titre": "🎯 مهنة الخلية",
+        "vocation_miel": "🍯 عسل", "vocation_pollen": "🌼 حبوب لقاح",
+        "vocation_gelee": "👑 غذاء ملكات", "vocation_propolis": "🟤 عكبر",
+        "vocation_non_definie": "_لم تُحدد المهنة._",
+        "env_titre": "🌍 البيئة المثالية",
+        "env_paysage": "🌳 المنظر", "env_climat": "🌡️ المناخ",
+        "env_altitude": "⛰️ الارتفاع", "env_saison_pic": "🗓️ ذروة الإنتاج",
+        "env_flore": "🌿 النباتات المرتبطة",
+        "env_editer_titre": "### ✏️ تحرير المهنة والبيئة",
+        "env_save": "💾 حفظ", "env_saved": "✅ تم حفظ المهنة.",
+        "env_choice_paysage": "🌳 نوع البيئة",
+        "env_choice_climat": "🌡️ المناخ",
+        "env_choice_altitude": "⛰️ الارتفاع المثالي",
+        "env_choice_saison": "🗓️ ذروة الإنتاج",
+        "env_choice_flore": "🌿 النباتات الرحيقية السائدة",
+        "env_section": "🌍 البيئة المثالية",
+        "vocation_section": "🎯 مهنة الخلية",
+        "q_title": "## 📋 استبيان النحال",
+        "q_subtitle": "إدخال بعلامات اختيار — استبيان واحد لكل خلية",
+        "q_tab_new": "➕ استبيان جديد",
+        "q_tab_list": "📋 الاستبيانات",
+        "q_tab_stats": "📊 الإحصائيات",
+        "q_type_label": "نوع الاستبيان",
+        "q_type_miel": "Q1 — شمع · عكبر · عسل",
+        "q_type_pollen": "Q2 — شمع · عكبر · حبوب لقاح",
+        "q_type_gelee": "Q3 — شمع · عكبر · غذاء ملكات",
+        "q_fiche_n": "رقم البطاقة", "q_num_ruche": "رقم الخلية",
+        "q_lier_ruche": "ربط بخلية موجودة (اختياري)",
+        "q_none": "— بدون —",
+        "q_q1_title": "**س1. مستوى الإنتاج (خيار واحد لكل منتج)**",
+        "q_q1_cire": "الشمع", "q_q1_propolis": "العكبر",
+        "q_q1_miel": "العسل", "q_q1_pollen": "حبوب اللقاح",
+        "q_q1_gelee": "غذاء الملكات",
+        "q_q1_faible_cire": "ضعيف (< 0.5 كغ)", "q_q1_moyen_cire": "متوسط (0.5-1 كغ)",
+        "q_q1_fort_cire": "قوي (> 1 كغ)",
+        "q_q1_faible_propolis": "ضعيف (< 50 غ)", "q_q1_moyen_propolis": "متوسط (50-150 غ)",
+        "q_q1_fort_propolis": "قوي (> 150 غ)",
+        "q_q1_faible_miel": "ضعيف (< 10 كغ)", "q_q1_moyen_miel": "متوسط (10-20 كغ)",
+        "q_q1_fort_miel": "قوي (> 20 كغ)",
+        "q_q1_faible_pollen": "ضعيف (< 1 كغ)", "q_q1_moyen_pollen": "متوسط (1-3 كغ)",
+        "q_q1_fort_pollen": "قوي (> 3 كغ)",
+        "q_q1_faible_gelee": "ضعيف (< 100 غ)", "q_q1_moyen_gelee": "متوسط (100-300 غ)",
+        "q_q1_fort_gelee": "قوي (> 300 غ)",
+        "q_q1_qte_cire": "الكمية المقدرة من الشمع (كغ)",
+        "q_q1_qte_propolis": "الكمية المقدرة من العكبر (غ)",
+        "q_q1_qte_produit3": "الكمية المقدرة من {produit} (كغ)",
+        "q_q2_title": "**س2. المقاومة العامة للأمراض**",
+        "q_q2_faible": "ضعيفة", "q_q2_moyenne": "متوسطة", "q_q2_forte": "قوية",
+        "q_q2_pertes_title": "فقدان المستعمرات (12 شهراً)",
+        "q_q2_pertes_lt10": "< 10%", "q_q2_pertes_10_30": "10-30%",
+        "q_q2_pertes_gt30": "> 30%",
+        "q_q3_title": "**س3. هل المستعمرات المنتجة هي الأكثر مقاومة؟**",
+        "q_q3_oui": "نعم", "q_q3_non": "لا",
+        "q_q3_aucune": "لا توجد علاقة", "q_q3_ne_sait_pas": "لا يعرف",
+        "q_q3_si_oui": "إذا نعم، خاصةً لـ (متعدد)",
+        "q_q4_title": "**س4. الفاروا: العلامات**",
+        "q_q4_varroas_visibles": "فاروا مرئي على النحل",
+        "q_q4_chute_lange": "تساقط كثيف على اللوح",
+        "q_q4_ailes_deformees": "أجنحة مشوهة",
+        "q_q4_couvain_mosaique": "حضنة متفرقة",
+        "q_q4_affaiblissement": "ضعف مفاجئ",
+        "q_q4_niveau_title": "مستوى الإصابة",
+        "q_q4_absent": "غائب", "q_q4_faible": "ضعيف",
+        "q_q4_moyen": "متوسط", "q_q4_fort": "قوي",
+        "q_q5_title": "**س5. التعفن: علامات الحضنة**",
+        "q_q5_mosaique": "حضنة متفرقة",
+        "q_q5_opercules": "أغطية منخفضة أو داكنة",
+        "q_q5_larve_filante": "يرقة مطاطية",
+        "q_q5_larves_jaunes": "يرقات صفراء ملتوية",
+        "q_q5_odeur": "رائحة كريهة",
+        "q_q5_ecailles": "قشور جافة",
+        "q_q6_title": "**س6. يرقات محنطة (حضنة جيرية)**",
+        "q_q6_momies_blanches": "مومياوات بيضاء",
+        "q_q6_momies_grises": "مومياوات رمادية-سوداء",
+        "q_q6_momies_plateau": "على اللوح",
+        "q_q6_printemps": "أكثر في الربيع",
+        "q_q7_title": "**س7. حضنة مشوهة**",
+        "q_q7_larves_deformees": "يرقات مشوهة",
+        "q_q7_larves_sac": "يرقات كيسية",
+        "q_q7_nymphes_mortes": "عذارى ميتة",
+        "q_q7_cellules_vides": "خلايا فارغة",
+        "q_q7_abeilles_malformees": "نحل مشوه",
+        "q_q8_title": "**س8. السلوك الصحي**",
+        "q_q8_faible": "ضعيف",
+        "q_q8_moyen": "متوسط",
+        "q_q8_fort": "قوي",
+        "q_q9_title": "**س9. العلاجات**",
+        "q_q9_aucun": "بدون علاج",
+        "q_q9_chimiques": "كيميائية",
+        "q_q9_acides": "أحماض عضوية",
+        "q_q9_thymol": "ثيمول، زيوت، نباتات",
+        "q_q9_autre": "أخرى",
+        "q_q9_autre_label": "حدد العلاج",
+        "q_q9_nb_title": "عدد العلاجات/سنة",
+        "q_q9_nb_0": "0", "q_q9_nb_1": "1", "q_q9_nb_2": "2", "q_q9_nb_3p": "3 أو أكثر",
+        "q_q10_title": "**س10. عدوانية المستعمرة**",
+        "q_q10_douce": "هادئة", "q_q10_moyenne": "متوسطة",
+        "q_q10_agressive": "عدوانية",
+        "q_observations": "ملاحظات النحال",
+        "q_btn_save": "💾 حفظ الاستبيان",
+        "q_saved_ok": "✅ تم الحفظ (بطاقة {fiche} / خلية {ruche}).",
+        "q_required_fiche": "⚠️ رقم البطاقة والخلية مطلوبان.",
+        "q_no_data": "لا توجد استبيانات.",
+        "q_list_fiche": "البطاقة", "q_list_ruche": "الخلية",
+        "q_list_type": "النوع", "q_list_date": "التاريخ",
+        "q_list_q1_cire": "س1 شمع", "q_list_q2": "س2 مقاومة",
+        "q_list_q4": "س4 فاروا", "q_list_q10": "س10 عدوانية",
+        "q_delete": "🗑️ حذف هذا الاستبيان",
+        "q_export_csv": "⬇️ تصدير CSV",
+        "q_stats_title": "### 📊 إحصائيات عامة",
+        "q_stats_total": "إجمالي الاستبيانات",
+        "q_stats_by_type": "التوزيع حسب النوع",
+        "q_stats_production": "توزيع مستويات الإنتاج",
+        "q_stats_resistance": "توزيع المقاومة",
+        "q_stats_varroa": "توزيع مستويات الفاروا",
+    },
 }
 
 
@@ -423,7 +798,6 @@ def T(key):
     val = TRANSLATIONS[lang].get(key)
     if val is not None:
         return val
-    # Fallback chain: en → fr → key
     val = TRANSLATIONS["en"].get(key)
     if val is not None:
         return val
@@ -447,9 +821,6 @@ def inject_rtl_css():
         """, unsafe_allow_html=True)
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# CONFIGURATION STREAMLIT
-# ════════════════════════════════════════════════════════════════════════════
 st.set_page_config(
     page_title="ApiTrack Pro",
     page_icon="🐝",
@@ -459,357 +830,71 @@ st.set_page_config(
 
 DB_PATH = "apitrack.db"
 
-# ════════════════════════════════════════════════════════════════════════════
-# CSS PERSONNALISÉ (inchangé)
-# ════════════════════════════════════════════════════════════════════════════
+
 def inject_css():
     st.markdown("""
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
     :root {
-        --gold:         #F5A623;
-        --gold-light:   #FFD07A;
-        --gold-dark:    #C8820A;
-        --bg-app:       #0F1117;
-        --bg-main:      #161B27;
-        --bg-card:      #1E2535;
-        --bg-card2:     #252D40;
-        --bg-input:     #1A2030;
-        --border:       #2E3A52;
-        --border-light: #3A4A66;
-        --text-primary: #F0F4FF;
-        --text-second:  #A8B4CC;
-        --text-muted:   #6B7A99;
-        --text-label:   #8899BB;
-        --green:        #34D399;
-        --green-bg:     #0D2A1F;
-        --green-border: #1A5C3A;
-        --yellow:       #FBD147;
-        --yellow-bg:    #2A200A;
-        --yellow-border:#4A3A10;
-        --red:          #F87171;
-        --red-bg:       #2A0D0D;
-        --red-border:   #5C1A1A;
-        --blue:         #60A5FA;
-        --blue-bg:      #0D1A2A;
-        --blue-border:  #1A3A5C;
+        --gold: #F5A623; --gold-light: #FFD07A; --gold-dark: #C8820A;
+        --bg-app: #0F1117; --bg-main: #161B27; --bg-card: #1E2535;
+        --bg-card2: #252D40; --bg-input: #1A2030;
+        --border: #2E3A52; --border-light: #3A4A66;
+        --text-primary: #F0F4FF; --text-second: #A8B4CC;
+        --text-muted: #6B7A99;
+        --green: #34D399; --yellow: #FBD147; --red: #F87171; --blue: #60A5FA;
     }
-
-    .stApp {
-        background-color: var(--bg-app) !important;
-        color: var(--text-primary) !important;
-        font-family: 'Inter', sans-serif !important;
-    }
-    .main .block-container {
-        padding: 1.5rem 2rem;
-        max-width: 1400px;
-        background: var(--bg-main) !important;
-    }
-    .stApp p, .stApp span, .stApp div, .stApp label,
-    .stMarkdown, .stMarkdown p {
-        color: var(--text-primary) !important;
-    }
-
-    [data-testid="stSidebar"] {
-        background: #080C14 !important;
-        border-right: 1px solid var(--border) !important;
-    }
-    [data-testid="stSidebar"] * {
-        color: #C8D8F0 !important;
-    }
-    [data-testid="stSidebar"] button {
-        background: transparent !important;
-        color: #A8B4CC !important;
-        border: none !important;
-        text-align: left !important;
-        font-size: 0.875rem !important;
-        padding: 8px 12px !important;
-        border-radius: 6px !important;
-        transition: all 0.15s !important;
-    }
-    [data-testid="stSidebar"] button:hover {
-        background: rgba(245,166,35,0.12) !important;
-        color: var(--gold-light) !important;
-    }
-
-    h1, h2, h3, h4, h5, h6,
-    [data-testid="stMarkdownContainer"] h1,
-    [data-testid="stMarkdownContainer"] h2,
-    [data-testid="stMarkdownContainer"] h3 {
-        color: var(--text-primary) !important;
-        font-family: 'Inter', sans-serif !important;
-        font-weight: 600 !important;
-    }
+    .stApp { background-color: var(--bg-app) !important; color: var(--text-primary) !important; font-family: 'Inter', sans-serif !important; }
+    .main .block-container { padding: 1.5rem 2rem; max-width: 1400px; background: var(--bg-main) !important; }
+    .stApp p, .stApp span, .stApp div, .stApp label, .stMarkdown, .stMarkdown p { color: var(--text-primary) !important; }
+    [data-testid="stSidebar"] { background: #080C14 !important; border-right: 1px solid var(--border) !important; }
+    [data-testid="stSidebar"] * { color: #C8D8F0 !important; }
+    [data-testid="stSidebar"] button { background: transparent !important; color: #A8B4CC !important; border: none !important; text-align: left !important; font-size: 0.875rem !important; padding: 8px 12px !important; border-radius: 6px !important; transition: all 0.15s !important; }
+    [data-testid="stSidebar"] button:hover { background: rgba(245,166,35,0.12) !important; color: var(--gold-light) !important; }
+    h1, h2, h3, h4, h5, h6 { color: var(--text-primary) !important; font-family: 'Inter', sans-serif !important; font-weight: 600 !important; }
     h2 { font-size: 1.4rem !important; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 16px; }
     h3 { font-size: 1.05rem !important; color: var(--gold-light) !important; }
-
-    [data-testid="metric-container"] {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border) !important;
-        border-top: 3px solid var(--gold) !important;
-        border-radius: 10px !important;
-        padding: 16px !important;
-    }
-    [data-testid="stMetricValue"] {
-        color: var(--gold-light) !important;
-        font-size: 2rem !important;
-        font-weight: 700 !important;
-    }
-    [data-testid="stMetricLabel"] {
-        color: var(--text-second) !important;
-        font-size: 0.75rem !important;
-        text-transform: uppercase !important;
-        letter-spacing: 0.06em !important;
-    }
-    [data-testid="stMetricDelta"] { color: var(--green) !important; }
-
-    .stButton > button {
-        background: var(--gold-dark) !important;
-        color: #FFFFFF !important;
-        border: none !important;
-        border-radius: 8px !important;
-        font-weight: 600 !important;
-        font-size: 0.875rem !important;
-        padding: 8px 18px !important;
-        letter-spacing: 0.02em !important;
-        transition: all 0.15s !important;
-    }
-    .stButton > button:hover {
-        background: var(--gold) !important;
-        transform: translateY(-1px) !important;
-        box-shadow: 0 4px 12px rgba(245,166,35,0.3) !important;
-    }
-
-    .stTextInput input,
-    .stNumberInput input,
-    .stTextArea textarea,
-    [data-testid="stTextInput"] input,
-    [data-testid="stNumberInput"] input {
-        background: var(--bg-input) !important;
-        color: var(--text-primary) !important;
-        border: 1.5px solid var(--border-light) !important;
-        border-radius: 8px !important;
-        font-size: 0.9rem !important;
-    }
-    .stTextInput input:focus,
-    .stNumberInput input:focus,
-    .stTextArea textarea:focus {
-        border-color: var(--gold) !important;
-        box-shadow: 0 0 0 2px rgba(245,166,35,0.2) !important;
-    }
-    .stTextInput input::placeholder,
-    .stTextArea textarea::placeholder {
-        color: var(--text-muted) !important;
-    }
-    .stTextInput label, .stNumberInput label,
-    .stTextArea label, .stSelectbox label,
-    .stSlider label, .stCheckbox label,
-    .stFileUploader label {
-        color: var(--text-second) !important;
-        font-weight: 500 !important;
-        font-size: 0.875rem !important;
-    }
-
-    [data-testid="stSelectbox"] > div > div {
-        background: var(--bg-input) !important;
-        color: var(--text-primary) !important;
-        border: 1.5px solid var(--border-light) !important;
-        border-radius: 8px !important;
-    }
-    [data-testid="stSelectbox"] span,
-    [data-testid="stSelectbox"] p {
-        color: var(--text-primary) !important;
-    }
-
-    .stDataFrame, [data-testid="stDataFrame"] {
-        border: 1px solid var(--border) !important;
-        border-radius: 8px !important;
-        overflow: hidden !important;
-    }
-    .stDataFrame table {
-        background: var(--bg-card) !important;
-        color: var(--text-primary) !important;
-    }
-    .stDataFrame thead th {
-        background: var(--bg-card2) !important;
-        color: var(--gold-light) !important;
-        font-weight: 600 !important;
-        font-size: 0.78rem !important;
-        text-transform: uppercase !important;
-        letter-spacing: 0.06em !important;
-        border-bottom: 1px solid var(--border) !important;
-        padding: 10px 12px !important;
-    }
-    .stDataFrame tbody td {
-        color: var(--text-primary) !important;
-        background: var(--bg-card) !important;
-        border-bottom: 1px solid var(--border) !important;
-        padding: 8px 12px !important;
-        font-size: 0.875rem !important;
-    }
-    .stDataFrame tbody tr:hover td {
-        background: var(--bg-card2) !important;
-    }
-
-    [data-testid="stAlert"],
-    .stAlert {
-        border-radius: 8px !important;
-        border-width: 1px !important;
-        padding: 12px 16px !important;
-    }
-
-    [data-testid="stTabs"] [role="tablist"] {
-        background: var(--bg-card) !important;
-        border-bottom: 1px solid var(--border) !important;
-        border-radius: 8px 8px 0 0 !important;
-        padding: 4px 8px 0 !important;
-    }
-    [data-testid="stTabs"] button[role="tab"] {
-        color: var(--text-second) !important;
-        font-weight: 500 !important;
-        font-size: 0.875rem !important;
-        background: transparent !important;
-        border: none !important;
-        padding: 8px 16px !important;
-        border-bottom: 2px solid transparent !important;
-    }
-    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
-        color: var(--gold) !important;
-        border-bottom: 2px solid var(--gold) !important;
-        font-weight: 600 !important;
-    }
-    [data-testid="stTabs"] button[role="tab"]:hover {
-        color: var(--gold-light) !important;
-        background: rgba(245,166,35,0.08) !important;
-    }
-    [data-testid="stTabsContent"] {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border) !important;
-        border-top: none !important;
-        border-radius: 0 0 8px 8px !important;
-        padding: 16px !important;
-    }
-
-    [data-testid="stExpander"] {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border) !important;
-        border-radius: 8px !important;
-    }
-    [data-testid="stExpander"] summary {
-        color: var(--text-primary) !important;
-        font-weight: 500 !important;
-        background: var(--bg-card) !important;
-    }
-    [data-testid="stExpander"] summary:hover {
-        background: var(--bg-card2) !important;
-        color: var(--gold-light) !important;
-    }
-    [data-testid="stExpander"] > div {
-        background: var(--bg-card) !important;
-    }
-
-    [data-testid="stFileUploader"] {
-        background: var(--bg-input) !important;
-        border: 1.5px dashed var(--border-light) !important;
-        border-radius: 8px !important;
-        color: var(--text-second) !important;
-    }
-    [data-testid="stFileUploader"] span,
-    [data-testid="stFileUploader"] p {
-        color: var(--text-second) !important;
-    }
-
-    [data-testid="stDownloadButton"] button {
-        background: var(--bg-card2) !important;
-        color: var(--gold-light) !important;
-        border: 1px solid var(--gold-dark) !important;
-        border-radius: 8px !important;
-        font-weight: 500 !important;
-    }
-    [data-testid="stDownloadButton"] button:hover {
-        background: var(--gold-dark) !important;
-        color: #FFFFFF !important;
-    }
-
-    .api-card {
-        background: var(--bg-card);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 16px;
-        margin-bottom: 12px;
-        color: var(--text-primary);
-    }
-    .api-card-title {
-        font-size: 1rem;
-        font-weight: 600;
-        color: var(--gold-light);
-        margin-bottom: 10px;
-        padding-bottom: 8px;
-        border-bottom: 1px solid var(--border);
-    }
-
-    .badge-ok   { background:#0D2A1F; color:#6EE7B7; border:1px solid #1A5C3A; padding:3px 10px; border-radius:20px; font-size:0.72rem; font-weight:600; }
+    [data-testid="metric-container"] { background: var(--bg-card) !important; border: 1px solid var(--border) !important; border-top: 3px solid var(--gold) !important; border-radius: 10px !important; padding: 16px !important; }
+    [data-testid="stMetricValue"] { color: var(--gold-light) !important; font-size: 2rem !important; font-weight: 700 !important; }
+    [data-testid="stMetricLabel"] { color: var(--text-second) !important; font-size: 0.75rem !important; text-transform: uppercase !important; letter-spacing: 0.06em !important; }
+    .stButton > button { background: var(--gold-dark) !important; color: #FFFFFF !important; border: none !important; border-radius: 8px !important; font-weight: 600 !important; font-size: 0.875rem !important; padding: 8px 18px !important; transition: all 0.15s !important; }
+    .stButton > button:hover { background: var(--gold) !important; transform: translateY(-1px) !important; box-shadow: 0 4px 12px rgba(245,166,35,0.3) !important; }
+    .stTextInput input, .stNumberInput input, .stTextArea textarea, [data-testid="stTextInput"] input, [data-testid="stNumberInput"] input { background: var(--bg-input) !important; color: var(--text-primary) !important; border: 1.5px solid var(--border-light) !important; border-radius: 8px !important; font-size: 0.9rem !important; }
+    .stTextInput input:focus, .stNumberInput input:focus, .stTextArea textarea:focus { border-color: var(--gold) !important; box-shadow: 0 0 0 2px rgba(245,166,35,0.2) !important; }
+    .stTextInput label, .stNumberInput label, .stTextArea label, .stSelectbox label, .stSlider label, .stCheckbox label, .stFileUploader label { color: var(--text-second) !important; font-weight: 500 !important; font-size: 0.875rem !important; }
+    [data-testid="stSelectbox"] > div > div { background: var(--bg-input) !important; color: var(--text-primary) !important; border: 1.5px solid var(--border-light) !important; border-radius: 8px !important; }
+    [data-testid="stSelectbox"] span, [data-testid="stSelectbox"] p { color: var(--text-primary) !important; }
+    .stDataFrame, [data-testid="stDataFrame"] { border: 1px solid var(--border) !important; border-radius: 8px !important; overflow: hidden !important; }
+    .stDataFrame table { background: var(--bg-card) !important; color: var(--text-primary) !important; }
+    .stDataFrame thead th { background: var(--bg-card2) !important; color: var(--gold-light) !important; font-weight: 600 !important; font-size: 0.78rem !important; padding: 10px 12px !important; }
+    .stDataFrame tbody td { color: var(--text-primary) !important; background: var(--bg-card) !important; border-bottom: 1px solid var(--border) !important; padding: 8px 12px !important; }
+    [data-testid="stAlert"], .stAlert { border-radius: 8px !important; border-width: 1px !important; padding: 12px 16px !important; }
+    [data-testid="stTabs"] [role="tablist"] { background: var(--bg-card) !important; border-bottom: 1px solid var(--border) !important; border-radius: 8px 8px 0 0 !important; padding: 4px 8px 0 !important; }
+    [data-testid="stTabs"] button[role="tab"] { color: var(--text-second) !important; font-weight: 500 !important; font-size: 0.875rem !important; background: transparent !important; border: none !important; padding: 8px 16px !important; border-bottom: 2px solid transparent !important; }
+    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] { color: var(--gold) !important; border-bottom: 2px solid var(--gold) !important; font-weight: 600 !important; }
+    [data-testid="stTabsContent"] { background: var(--bg-card) !important; border: 1px solid var(--border) !important; border-top: none !important; border-radius: 0 0 8px 8px !important; padding: 16px !important; }
+    [data-testid="stExpander"] { background: var(--bg-card) !important; border: 1px solid var(--border) !important; border-radius: 8px !important; }
+    [data-testid="stExpander"] summary { color: var(--text-primary) !important; font-weight: 500 !important; background: var(--bg-card) !important; }
+    [data-testid="stFileUploader"] { background: var(--bg-input) !important; border: 1.5px dashed var(--border-light) !important; border-radius: 8px !important; }
+    [data-testid="stDownloadButton"] button { background: var(--bg-card2) !important; color: var(--gold-light) !important; border: 1px solid var(--gold-dark) !important; border-radius: 8px !important; font-weight: 500 !important; }
+    [data-testid="stDownloadButton"] button:hover { background: var(--gold-dark) !important; color: #FFFFFF !important; }
+    .api-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 12px; color: var(--text-primary); }
+    .api-card-title { font-size: 1rem; font-weight: 600; color: var(--gold-light); margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .badge-ok { background:#0D2A1F; color:#6EE7B7; border:1px solid #1A5C3A; padding:3px 10px; border-radius:20px; font-size:0.72rem; font-weight:600; }
     .badge-warn { background:#2A200A; color:#FDE68A; border:1px solid #4A3A10; padding:3px 10px; border-radius:20px; font-size:0.72rem; font-weight:600; }
     .badge-crit { background:#2A0D0D; color:#FCA5A5; border:1px solid #5C1A1A; padding:3px 10px; border-radius:20px; font-size:0.72rem; font-weight:600; }
-
-    .api-footer {
-        text-align: center;
-        font-size: 0.72rem;
-        color: var(--text-muted);
-        padding: 12px;
-        border-top: 1px solid var(--border);
-        margin-top: 2rem;
-        font-family: 'JetBrains Mono', monospace;
-        background: var(--bg-card);
-        border-radius: 0 0 8px 8px;
-    }
-
-    [data-testid="stFormSubmitButton"] button {
-        background: var(--gold-dark) !important;
-        color: #FFFFFF !important;
-        font-weight: 600 !important;
-        border-radius: 8px !important;
-        width: 100% !important;
-    }
-    [data-testid="stFormSubmitButton"] button:hover {
-        background: var(--gold) !important;
-    }
-
-    [data-testid="stProgressBar"] > div {
-        background: var(--bg-card2) !important;
-    }
-    [data-testid="stProgressBar"] > div > div {
-        background: linear-gradient(90deg, var(--gold-dark), var(--gold)) !important;
-    }
-
-    hr { border-color: var(--border) !important; }
-    a { color: var(--gold-light) !important; }
-    a:hover { color: var(--gold) !important; }
-
-    code {
-        background: var(--bg-card2) !important;
-        color: var(--gold-light) !important;
-        padding: 1px 6px !important;
-        border-radius: 4px !important;
-        font-family: 'JetBrains Mono', monospace !important;
-        font-size: 0.85em !important;
-    }
-
+    [data-testid="stFormSubmitButton"] button { background: var(--gold-dark) !important; color: #FFFFFF !important; font-weight: 600 !important; border-radius: 8px !important; width: 100% !important; }
+    [data-testid="stFormSubmitButton"] button:hover { background: var(--gold) !important; }
     ::-webkit-scrollbar { width: 8px; height: 8px; }
     ::-webkit-scrollbar-track { background: var(--bg-app); }
     ::-webkit-scrollbar-thumb { background: var(--border-light); border-radius: 4px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--gold-dark); }
-
-    .js-plotly-plot .plotly .main-svg {
-        background: transparent !important;
-    }
+    .js-plotly-plot .plotly .main-svg { background: transparent !important; }
     </style>
     """, unsafe_allow_html=True)
 
-
 # ════════════════════════════════════════════════════════════════════════════
-# BASE DE DONNÉES SQLITE (mise à jour avec nouvelles tables)
+# BASE DE DONNÉES
 # ════════════════════════════════════════════════════════════════════════════
 def get_db():
     conn = sqlite3.connect(DB_PATH)
@@ -820,7 +905,6 @@ def get_db():
 def init_db():
     conn = get_db()
     c = conn.cursor()
-
     c.executescript("""
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -829,7 +913,6 @@ def init_db():
         email TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
     CREATE TABLE IF NOT EXISTS ruches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         nom TEXT NOT NULL,
@@ -842,7 +925,6 @@ def init_db():
         notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
     CREATE TABLE IF NOT EXISTS inspections (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
@@ -855,7 +937,6 @@ def init_db():
         notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
     CREATE TABLE IF NOT EXISTS traitements (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
@@ -868,7 +949,6 @@ def init_db():
         statut TEXT DEFAULT 'en_cours',
         notes TEXT
     );
-
     CREATE TABLE IF NOT EXISTS recoltes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
@@ -881,7 +961,6 @@ def init_db():
         qualite TEXT DEFAULT 'A',
         notes TEXT
     );
-
     CREATE TABLE IF NOT EXISTS morph_analyses (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id),
@@ -897,7 +976,6 @@ def init_db():
         specialisation TEXT,
         notes TEXT
     );
-
     CREATE TABLE IF NOT EXISTS zones (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         nom TEXT NOT NULL,
@@ -910,7 +988,6 @@ def init_db():
         potentiel TEXT DEFAULT 'modere',
         notes TEXT
     );
-
     CREATE TABLE IF NOT EXISTS journal (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -918,19 +995,15 @@ def init_db():
         details TEXT,
         utilisateur TEXT DEFAULT 'admin'
     );
-
     CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT
     );
     """)
-
     pwd_hash = hashlib.sha256("admin1234".encode()).hexdigest()
     c.execute("INSERT OR IGNORE INTO users (username, password_hash, email) VALUES (?, ?, ?)",
               ("admin", pwd_hash, "admin@apitrack.pro"))
-
     _insert_demo_data(c)
-
     conn.commit()
     conn.close()
 
@@ -939,7 +1012,6 @@ def _insert_demo_data(c):
     c.execute("SELECT COUNT(*) FROM ruches")
     if c.fetchone()[0] > 0:
         return
-
     ruches_demo = [
         ("Zitoun A", "intermissa", "2023-03-15", "Zone Atlas Nord", 34.88, 1.32, "actif"),
         ("Sahara B", "sahariensis", "2023-04-01", "Zone Jujubiers", 34.85, 1.35, "actif"),
@@ -950,54 +1022,41 @@ def _insert_demo_data(c):
     ]
     for r in ruches_demo:
         c.execute("INSERT INTO ruches (nom, race, date_installation, localisation, latitude, longitude, statut) VALUES (?,?,?,?,?,?,?)", r)
-
     today = datetime.date.today()
-    inspections_demo = [
+    for i in [
         (1, str(today), 28.4, 12, 0.8, 1, "calme", "Excellent couvain"),
         (2, str(today - datetime.timedelta(days=1)), 25.6, 10, 1.2, 1, "calme", "RAS"),
         (3, str(today - datetime.timedelta(days=2)), 22.1, 9, 2.4, 0, "nerveuse", "Reine introuvable"),
         (4, str(today - datetime.timedelta(days=3)), 26.9, 11, 1.1, 1, "très calme", "Top productrice"),
         (6, str(today - datetime.timedelta(days=1)), 19.2, 7, 3.8, 1, "agressive", "Traitement urgent"),
-    ]
-    for i in inspections_demo:
+    ]:
         c.execute("INSERT INTO inspections (ruche_id,date_inspection,poids_kg,nb_cadres,varroa_pct,reine_vue,comportement,notes) VALUES (?,?,?,?,?,?,?,?)", i)
-
-    recoltes_demo = [
+    for r in [
         (1, "2025-03-01", "miel", 48.0, 17.2, 3.8, None, "A"),
         (2, "2025-03-01", "miel", 32.0, 17.8, 3.9, None, "A"),
         (1, "2025-01-15", "pollen", 4.5, None, None, None, "A"),
         (4, "2025-03-15", "gelée royale", 0.6, None, None, 2.1, "A+"),
         (1, "2024-09-01", "miel", 62.0, 17.0, 3.7, None, "A"),
-    ]
-    for r in recoltes_demo:
+    ]:
         c.execute("INSERT INTO recoltes (ruche_id,date_recolte,type_produit,quantite_kg,humidite_pct,ph,hda_pct,qualite) VALUES (?,?,?,?,?,?,?,?)", r)
-
-    morph_demo = [
-        (1, str(today), 9.2, 3.1, 2.3, 6.1, 2, "Noir", "intermissa",
-         json.dumps([{"race":"intermissa","confiance":72},{"race":"sahariensis","confiance":18},{"race":"hybride","confiance":8},{"race":"ligustica","confiance":2},{"race":"carnica","confiance":0}]),
-         "Production miel + propolis"),
-    ]
-    for m in morph_demo:
-        c.execute("INSERT INTO morph_analyses (ruche_id,date_analyse,longueur_aile_mm,largeur_aile_mm,indice_cubital,glossa_mm,tomentum,pigmentation,race_probable,confiance_json,specialisation) VALUES (?,?,?,?,?,?,?,?,?,?,?)", m)
-
-    zones_demo = [
+    c.execute("""INSERT INTO morph_analyses (ruche_id,date_analyse,longueur_aile_mm,largeur_aile_mm,indice_cubital,glossa_mm,tomentum,pigmentation,race_probable,confiance_json,specialisation) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+              (1, str(today), 9.2, 3.1, 2.3, 6.1, 2, "Noir", "intermissa",
+               json.dumps([{"race":"intermissa","confiance":72},{"race":"sahariensis","confiance":18},{"race":"hybride","confiance":8},{"race":"ligustica","confiance":2},{"race":"carnica","confiance":0}]),
+               "Production miel + propolis"))
+    for z in [
         ("Forêt chênes-lièges", "nectar+pollen", 34.88, 1.31, 120.0, "Quercus suber", 0.72, "élevé"),
         ("Jujubiers Est", "nectar", 34.86, 1.34, 45.0, "Ziziphus lotus", 0.65, "élevé"),
         ("Lavande Sud", "pollen", 34.83, 1.30, 18.0, "Lavandula stoechas", 0.58, "modéré"),
         ("Romarin Ouest", "nectar+pollen", 34.89, 1.28, 30.0, "Rosmarinus officinalis", 0.61, "modéré"),
-    ]
-    for z in zones_demo:
+    ]:
         c.execute("INSERT INTO zones (nom,type_zone,latitude,longitude,superficie_ha,flore_principale,ndvi,potentiel) VALUES (?,?,?,?,?,?,?,?)", z)
-
-    journal_demo = [
+    for j in [
         ("Initialisation base de données", "Données démo insérées", "système"),
         ("Inspection R07 critique", "Varroa 3.8% — alerte générée", "admin"),
         ("Récolte enregistrée", "48 kg miel toutes fleurs, ruche R01", "admin"),
         ("Morphométrie R01", "intermissa 72% — JSON sauvegardé", "admin"),
-    ]
-    for j in journal_demo:
+    ]:
         c.execute("INSERT INTO journal (action,details,utilisateur) VALUES (?,?,?)", j)
-
     c.execute("INSERT OR IGNORE INTO settings VALUES ('rucher_nom','Rucher de l Atlas')")
     c.execute("INSERT OR IGNORE INTO settings VALUES ('localisation','Tlemcen, Algérie')")
     c.execute("INSERT OR IGNORE INTO settings VALUES ('version','3.0.0')")
@@ -1011,44 +1070,25 @@ def init_db_v3():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         date_op TEXT NOT NULL,
         type_op TEXT NOT NULL CHECK(type_op IN ('recette','depense')),
-        categorie TEXT NOT NULL,
-        description TEXT,
-        montant REAL NOT NULL,
-        ruche_id INTEGER REFERENCES ruches(id),
+        categorie TEXT NOT NULL, description TEXT,
+        montant REAL NOT NULL, ruche_id INTEGER REFERENCES ruches(id),
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS taches (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        titre TEXT NOT NULL,
-        description TEXT,
-        ruche_id INTEGER REFERENCES ruches(id),
-        date_echeance TEXT NOT NULL,
-        priorite TEXT DEFAULT 'normale' CHECK(priorite IN ('urgente','haute','normale','faible')),
-        statut TEXT DEFAULT 'en_attente' CHECK(statut IN ('en_attente','en_cours','terminee','annulee')),
-        categorie TEXT DEFAULT 'inspection',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        id INTEGER PRIMARY KEY AUTOINCREMENT, titre TEXT NOT NULL, description TEXT,
+        ruche_id INTEGER REFERENCES ruches(id), date_echeance TEXT NOT NULL,
+        priorite TEXT DEFAULT 'normale', statut TEXT DEFAULT 'en_attente',
+        categorie TEXT DEFAULT 'inspection', created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS analyses_miel (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ruche_id INTEGER REFERENCES ruches(id),
-        date_analyse TEXT NOT NULL,
-        humidite_pct REAL,
-        conductivite_ms REAL,
-        couleur TEXT,
-        cristallisation TEXT,
-        aromes TEXT,
-        origine_florale TEXT,
-        score_qualite INTEGER,
-        label_propose TEXT,
-        ia_analyse TEXT,
-        notes TEXT
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER REFERENCES ruches(id),
+        date_analyse TEXT NOT NULL, humidite_pct REAL, conductivite_ms REAL,
+        couleur TEXT, cristallisation TEXT, aromes TEXT, origine_florale TEXT,
+        score_qualite INTEGER, label_propose TEXT, ia_analyse TEXT, notes TEXT
     );
     CREATE TABLE IF NOT EXISTS alertes_config (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        type_alerte TEXT NOT NULL,
-        seuil REAL,
-        actif INTEGER DEFAULT 1,
-        description TEXT
+        id INTEGER PRIMARY KEY AUTOINCREMENT, type_alerte TEXT NOT NULL,
+        seuil REAL, actif INTEGER DEFAULT 1, description TEXT
     );
     """)
     conn.commit()
@@ -1059,122 +1099,73 @@ def init_db_v4():
     conn = get_db()
     c = conn.cursor()
     c.executescript("""
-    -- Table pour le pedigree des reines
     CREATE TABLE IF NOT EXISTS reines (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        nom TEXT NOT NULL,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
         mere_id INTEGER REFERENCES reines(id) ON DELETE SET NULL,
         pere_id INTEGER REFERENCES reines(id) ON DELETE SET NULL,
-        date_naissance TEXT,
-        race TEXT,
-        origine TEXT,
-        qualite TEXT DEFAULT 'standard',
-        notes TEXT,
+        date_naissance TEXT, race TEXT, origine TEXT,
+        qualite TEXT DEFAULT 'standard', notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
-    -- Table pour les inspections vocales (historique)
     CREATE TABLE IF NOT EXISTS inspections_vocales (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_inspection TEXT NOT NULL,
-        texte_original TEXT,
-        ia_analyse TEXT,
-        varroa_pct REAL,
-        nb_cadres INTEGER,
-        reine_vue INTEGER,
-        comportement TEXT,
-        poids_kg REAL,
-        notes TEXT,
+        date_inspection TEXT NOT NULL, texte_original TEXT, ia_analyse TEXT,
+        varroa_pct REAL, nb_cadres INTEGER, reine_vue INTEGER,
+        comportement TEXT, poids_kg REAL, notes TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
-    -- Table pour les analyses de cadre (scan)
     CREATE TABLE IF NOT EXISTS analyses_cadre (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_analyse TEXT NOT NULL,
-        image_base64 TEXT,
-        nb_abeilles INTEGER,
-        reine_detectee INTEGER,
-        maladies_detectees TEXT,
-        varroa_visible INTEGER,
-        couvain_sain_pct REAL,
-        recommandations TEXT,
-        ia_reponse TEXT,
+        date_analyse TEXT NOT NULL, image_base64 TEXT,
+        nb_abeilles INTEGER, reine_detectee INTEGER, maladies_detectees TEXT,
+        varroa_visible INTEGER, couvain_sain_pct REAL,
+        recommandations TEXT, ia_reponse TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
-    -- Table pour les prédictions de transhumance
     CREATE TABLE IF NOT EXISTS transhumances (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE CASCADE,
-        date_depart TEXT,
-        date_retour TEXT,
-        latitude_dest REAL,
-        longitude_dest REAL,
-        lieu_dest TEXT,
-        potentiel_miel TEXT,
-        recommandation_ia TEXT,
+        date_depart TEXT, date_retour TEXT,
+        latitude_dest REAL, longitude_dest REAL, lieu_dest TEXT,
+        potentiel_miel TEXT, recommandation_ia TEXT,
         statut TEXT DEFAULT 'planifiee',
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
-    -- Insertion de quelques alertes par défaut
     INSERT OR IGNORE INTO alertes_config (type_alerte, seuil, actif, description) VALUES
         ('varroa_critique', 3.0, 1, 'Alerte varroa >= 3%'),
         ('cadres_insuffisants', 5, 1, 'Moins de 5 cadres de couvain');
-    """)
-
-    # Tables élevage reines v5
-    c.executescript("""
     CREATE TABLE IF NOT EXISTS elevage_reines (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        nom TEXT NOT NULL,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
         ruche_donneuse_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
         ruche_eleveuse_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
         methode TEXT DEFAULT 'Doolittle',
-        date_greffe TEXT,
-        date_operculee TEXT,
-        date_emergence TEXT,
+        date_greffe TEXT, date_operculee TEXT, date_emergence TEXT,
         nb_cellules_greffees INTEGER DEFAULT 0,
         nb_cellules_acceptees INTEGER DEFAULT 0,
-        qualite TEXT DEFAULT 'standard',
-        statut TEXT DEFAULT 'en_cours',
-        race TEXT,
-        notes TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        qualite TEXT DEFAULT 'standard', statut TEXT DEFAULT 'en_cours',
+        race TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
     CREATE TABLE IF NOT EXISTS cellules_royales (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         elevage_id INTEGER REFERENCES elevage_reines(id) ON DELETE CASCADE,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-        numero INTEGER,
-        stade TEXT DEFAULT 'oeuf',
-        date_greffe TEXT,
-        date_operculee TEXT,
-        date_emergence TEXT,
-        poids_mg REAL,
-        longueur_mm REAL,
-        qualite TEXT DEFAULT 'bonne',
+        numero INTEGER, stade TEXT DEFAULT 'oeuf',
+        date_greffe TEXT, date_operculee TEXT, date_emergence TEXT,
+        poids_mg REAL, longueur_mm REAL, qualite TEXT DEFAULT 'bonne',
         statut TEXT DEFAULT 'en_developpement',
         reine_resultante_id INTEGER REFERENCES reines(id),
-        notes TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-
     CREATE TABLE IF NOT EXISTS elevage_males (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-        race TEXT,
-        date_debut TEXT,
-        nb_cadres_males INTEGER DEFAULT 0,
+        race TEXT, date_debut TEXT, nb_cadres_males INTEGER DEFAULT 0,
         qualite_sperme TEXT DEFAULT 'non_evalue',
         reine_inseminee_id INTEGER REFERENCES reines(id),
-        notes TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     """)
     conn.commit()
@@ -1182,58 +1173,36 @@ def init_db_v4():
 
 
 def init_db_v5():
-    """Migration sécurisée v5 — crée les tables manquantes sans toucher aux données existantes."""
     conn = get_db()
     c = conn.cursor()
-    # Vérifie et crée chaque table individuellement avec try/except
-    tables_v5 = [
+    for ddl in [
         """CREATE TABLE IF NOT EXISTS elevage_reines (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nom TEXT NOT NULL,
-            ruche_donneuse_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-            ruche_eleveuse_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
+            id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
+            ruche_donneuse_id INTEGER, ruche_eleveuse_id INTEGER,
             methode TEXT DEFAULT 'Doolittle',
-            date_greffe TEXT,
-            date_operculee TEXT,
-            date_emergence TEXT,
+            date_greffe TEXT, date_operculee TEXT, date_emergence TEXT,
             nb_cellules_greffees INTEGER DEFAULT 0,
             nb_cellules_acceptees INTEGER DEFAULT 0,
-            qualite TEXT DEFAULT 'standard',
-            statut TEXT DEFAULT 'en_cours',
-            race TEXT,
-            notes TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            qualite TEXT DEFAULT 'standard', statut TEXT DEFAULT 'en_cours',
+            race TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS cellules_royales (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            elevage_id INTEGER REFERENCES elevage_reines(id) ON DELETE CASCADE,
-            ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-            numero INTEGER,
-            stade TEXT DEFAULT 'oeuf',
-            date_greffe TEXT,
-            date_operculee TEXT,
-            date_emergence TEXT,
-            poids_mg REAL,
-            longueur_mm REAL,
-            qualite TEXT DEFAULT 'bonne',
+            id INTEGER PRIMARY KEY AUTOINCREMENT, elevage_id INTEGER,
+            ruche_id INTEGER, numero INTEGER, stade TEXT DEFAULT 'oeuf',
+            date_greffe TEXT, date_operculee TEXT, date_emergence TEXT,
+            poids_mg REAL, longueur_mm REAL, qualite TEXT DEFAULT 'bonne',
             statut TEXT DEFAULT 'en_developpement',
-            reine_resultante_id INTEGER,
-            notes TEXT,
+            reine_resultante_id INTEGER, notes TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS elevage_males (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
-            race TEXT,
-            date_debut TEXT,
-            nb_cadres_males INTEGER DEFAULT 0,
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ruche_id INTEGER,
+            race TEXT, date_debut TEXT, nb_cadres_males INTEGER DEFAULT 0,
             qualite_sperme TEXT DEFAULT 'non_evalue',
-            reine_inseminee_id INTEGER,
-            notes TEXT,
+            reine_inseminee_id INTEGER, notes TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
-    ]
-    for ddl in tables_v5:
+    ]:
         try:
             c.execute(ddl)
         except Exception:
@@ -1242,58 +1211,94 @@ def init_db_v5():
     conn.close()
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# MIGRATION SAFE — ensure_columns()
-# Garantit que toutes les colonnes critiques existent sur DB déjà créées
-# ════════════════════════════════════════════════════════════════════════════
-def ensure_columns():
-    """Ajoute les colonnes manquantes sans erreur (idempotent)."""
+def init_db_v6():
+    """Table des questionnaires apiculteurs (Q1/Q2/Q3)."""
     conn = get_db()
     c = conn.cursor()
-    critical_columns = [
-        ("cellules_royales", "numero",               "INTEGER"),
-        ("cellules_royales", "elevage_id",            "INTEGER"),
-        ("cellules_royales", "ruche_id",              "INTEGER"),
-        ("cellules_royales", "stade",                 "TEXT DEFAULT 'oeuf'"),
-        ("cellules_royales", "date_greffe",           "TEXT"),
-        ("cellules_royales", "date_operculee",        "TEXT"),
-        ("cellules_royales", "date_emergence",        "TEXT"),
-        ("cellules_royales", "poids_mg",              "REAL"),
-        ("cellules_royales", "longueur_mm",           "REAL"),
-        ("cellules_royales", "qualite",               "TEXT DEFAULT 'bonne'"),
-        ("cellules_royales", "statut",                "TEXT DEFAULT 'en_developpement'"),
-        ("cellules_royales", "reine_resultante_id",   "INTEGER"),
-        ("cellules_royales", "notes",                 "TEXT"),
-        ("elevage_reines",   "race",                  "TEXT"),
-        ("elevage_reines",   "qualite",               "TEXT DEFAULT 'standard'"),
-        ("elevage_reines",   "statut",                "TEXT DEFAULT 'en_cours'"),
-        ("elevage_reines",   "nb_cellules_acceptees", "INTEGER DEFAULT 0"),
-        ("elevage_males",    "qualite_sperme",        "TEXT DEFAULT 'non_evalue'"),
-        ("reines",           "qualite",               "TEXT DEFAULT 'standard'"),
-        ("reines",           "origine",               "TEXT"),
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS questionnaires (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type_q TEXT NOT NULL CHECK(type_q IN ('miel','pollen','gelee')),
+        ruche_id INTEGER REFERENCES ruches(id) ON DELETE SET NULL,
+        fiche_n TEXT NOT NULL,
+        num_ruche TEXT NOT NULL,
+        q1_cire TEXT, q1_cire_kg REAL,
+        q1_propolis TEXT, q1_propolis_g REAL,
+        q1_produit3 TEXT, q1_produit3_kg REAL,
+        q2_resistance TEXT, q2_pertes TEXT,
+        q3_correlation TEXT,
+        q3_cire INTEGER DEFAULT 0, q3_propolis INTEGER DEFAULT 0, q3_produit3 INTEGER DEFAULT 0,
+        q4_varroa_signes TEXT, q4_varroa_niveau TEXT,
+        q5_loque_signes TEXT, q5_loque_niveau TEXT,
+        q6_momies_signes TEXT, q6_momies_niveau TEXT,
+        q7_couvain_signes TEXT, q7_couvain_niveau TEXT,
+        q8_hygienique TEXT,
+        q9_traitements TEXT, q9_autre TEXT, q9_nb_traitements TEXT,
+        q10_agressivite TEXT,
+        observations TEXT,
+        date_creation TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    conn.commit()
+    conn.close()
+
+
+def ensure_columns():
+    """Ajoute les colonnes manquantes sans casser les bases existantes."""
+    conn = get_db()
+    c = conn.cursor()
+    cols = [
+        ("cellules_royales", "numero", "INTEGER"),
+        ("cellules_royales", "elevage_id", "INTEGER"),
+        ("cellules_royales", "ruche_id", "INTEGER"),
+        ("cellules_royales", "stade", "TEXT DEFAULT 'oeuf'"),
+        ("cellules_royales", "date_greffe", "TEXT"),
+        ("cellules_royales", "date_operculee", "TEXT"),
+        ("cellules_royales", "date_emergence", "TEXT"),
+        ("cellules_royales", "poids_mg", "REAL"),
+        ("cellules_royales", "longueur_mm", "REAL"),
+        ("cellules_royales", "qualite", "TEXT DEFAULT 'bonne'"),
+        ("cellules_royales", "statut", "TEXT DEFAULT 'en_developpement'"),
+        ("cellules_royales", "reine_resultante_id", "INTEGER"),
+        ("cellules_royales", "notes", "TEXT"),
+        ("elevage_reines", "race", "TEXT"),
+        ("elevage_reines", "qualite", "TEXT DEFAULT 'standard'"),
+        ("elevage_reines", "statut", "TEXT DEFAULT 'en_cours'"),
+        ("elevage_reines", "nb_cellules_acceptees", "INTEGER DEFAULT 0"),
+        ("elevage_males", "qualite_sperme", "TEXT DEFAULT 'non_evalue'"),
+        ("reines", "qualite", "TEXT DEFAULT 'standard'"),
+        ("reines", "origine", "TEXT"),
+        # v6 — Vocation & environnement
+        ("ruches", "vocation_miel",         "INTEGER DEFAULT 0"),
+        ("ruches", "vocation_pollen",       "INTEGER DEFAULT 0"),
+        ("ruches", "vocation_gelee",        "INTEGER DEFAULT 0"),
+        ("ruches", "vocation_propolis",     "INTEGER DEFAULT 0"),
+        ("ruches", "environnement_optimal", "TEXT"),
+        ("ruches", "flore_associee",        "TEXT"),
+        ("ruches", "saison_pic",            "TEXT"),
+        ("ruches", "climat_optimal",        "TEXT"),
+        ("ruches", "altitude_optimale_m",   "TEXT"),
     ]
-    for table, col, col_type in critical_columns:
+    for table, col, col_type in cols:
         try:
             c.execute(f"PRAGMA table_info({table})")
             existing = [row[1] for row in c.fetchall()]
             if col not in existing:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
         except Exception:
-            pass  # Table absente — sera créée au prochain init_db
+            pass
     conn.commit()
     conn.close()
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# AUTHENTIFICATION (inchangée)
+# AUTHENTIFICATION & UTILITAIRES
 # ════════════════════════════════════════════════════════════════════════════
 def check_login(username, password):
     conn = get_db()
     pwd_hash = hashlib.sha256(password.encode()).hexdigest()
-    user = conn.execute(
-        "SELECT * FROM users WHERE username=? AND password_hash=?",
-        (username, pwd_hash)
-    ).fetchone()
+    user = conn.execute("SELECT * FROM users WHERE username=? AND password_hash=?",
+                        (username, pwd_hash)).fetchone()
     conn.close()
     return user
 
@@ -1302,28 +1307,25 @@ def login_page():
     col1, col2, col3 = st.columns([1, 1.2, 1])
     with col2:
         st.markdown("<br><br>", unsafe_allow_html=True)
-        # Language selector on login page
-        _lang_opts_l = ["🇫🇷 Français", "🇬🇧 English", "🇩🇿 العربية"]
-        _lang_map_l  = {"fr": 0, "en": 1, "ar": 2}
-        _lang_idx_l  = _lang_map_l.get(get_lang(), 0)
-        _lang_choice_l = st.selectbox("🌐", _lang_opts_l, index=_lang_idx_l, key="lang_selector_login", label_visibility="collapsed")
-        _new_lang_l = "ar" if "العربية" in _lang_choice_l else ("en" if "English" in _lang_choice_l else "fr")
-        if _new_lang_l != get_lang():
-            st.session_state["langue"] = _new_lang_l
+        lang_opts = ["🇫🇷 Français", "🇬🇧 English", "🇩🇿 العربية"]
+        lang_map = {"fr": 0, "en": 1, "ar": 2}
+        idx = lang_map.get(get_lang(), 0)
+        choice = st.selectbox("🌐", lang_opts, index=idx, key="lang_selector_login", label_visibility="collapsed")
+        new_lang = "ar" if "العربية" in choice else ("en" if "English" in choice else "fr")
+        if new_lang != get_lang():
+            st.session_state["langue"] = new_lang
             st.rerun()
         st.markdown(f"""
         <div style='text-align:center;margin-bottom:24px'>
             <div style='font-size:3rem'>🐝</div>
-            <h1 style='font-family:Playfair Display,serif;color:#F0F4FF;font-size:2rem;margin:8px 0 4px'>ApiTrack Pro</h1>
+            <h1 style='color:#F0F4FF;font-size:2rem;margin:8px 0 4px'>ApiTrack Pro</h1>
             <p style='color:#A8B4CC;font-size:.9rem'>{T('login_subtitle')}</p>
         </div>
         """, unsafe_allow_html=True)
-
         with st.form("login_form"):
             username = st.text_input(T("login_user"), placeholder="admin")
             password = st.text_input(T("login_pwd"), type="password", placeholder="••••••••")
             submitted = st.form_submit_button(T("login_btn"), use_container_width=True)
-
         if submitted:
             user = check_login(username, password)
             if user:
@@ -1333,13 +1335,9 @@ def login_page():
                 st.rerun()
             else:
                 st.error(T("login_error"))
-
         st.markdown(f"<p style='text-align:center;font-size:.75rem;color:#A8B4CC;margin-top:16px'>{T('login_hint')}</p>", unsafe_allow_html=True)
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# UTILITAIRES (inchangés)
-# ════════════════════════════════════════════════════════════════════════════
 def log_action(action, details="", user=None):
     u = user or st.session_state.get("username", "système")
     conn = get_db()
@@ -1367,132 +1365,90 @@ def get_setting(key, default=""):
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# MOTEUR IA MULTI-FOURNISSEURS (inchangé)
+# MOTEUR IA MULTI-FOURNISSEURS
 # ════════════════════════════════════════════════════════════════════════════
-
 IA_PROVIDERS = {
     "🤖 Claude (Anthropic)": {
-        "key":        "anthropic_api_key",
-        "env":        "ANTHROPIC_API_KEY",
-        "url":        "https://console.anthropic.com",
-        "prefix":     "sk-ant-",
-        "models":     ["claude-opus-4-5", "claude-haiku-4-5-20251001"],
-        "default":    "claude-opus-4-5",
-        "quota":      "~5$ crédits offerts · ~500 analyses",
-        "vision":     True,
-        "type":       "anthropic",
+        "key": "anthropic_api_key", "env": "ANTHROPIC_API_KEY",
+        "url": "https://console.anthropic.com", "prefix": "sk-ant-",
+        "models": ["claude-opus-4-5", "claude-haiku-4-5-20251001"],
+        "default": "claude-opus-4-5",
+        "quota": "~5$ crédits offerts", "vision": True, "type": "anthropic",
     },
     "🌟 Gemma 4 (Google AI Studio)": {
-        "key":        "google_api_key",
-        "env":        "GOOGLE_API_KEY",
-        "url":        "https://aistudio.google.com/app/apikey",
-        "prefix":     "AIzaSy",
-        "models":     ["gemini-2.0-flash", "gemma-4-31b-it", "gemma-4-27b-it", "gemini-1.5-flash"],
-        "default":    "gemini-2.0-flash",
-        "quota":      "Gratuit · 1 500 req/jour · 1M tokens/min",
-        "vision":     True,
-        "type":       "google",
+        "key": "google_api_key", "env": "GOOGLE_API_KEY",
+        "url": "https://aistudio.google.com/app/apikey", "prefix": "AIzaSy",
+        "models": ["gemini-2.0-flash", "gemma-4-31b-it", "gemini-1.5-flash"],
+        "default": "gemini-2.0-flash",
+        "quota": "Gratuit · 1 500 req/jour", "vision": True, "type": "google",
     },
     "⚡ Groq (Ultra-rapide)": {
-        "key":        "groq_api_key",
-        "env":        "GROQ_API_KEY",
-        "url":        "https://console.groq.com/keys",
-        "prefix":     "gsk_",
-        "models":     ["llama-3.3-70b-versatile", "llama-4-scout-17b-16e-instruct", "gemma2-9b-it"],
-        "default":    "llama-3.3-70b-versatile",
-        "quota":      "Gratuit · 30 RPM · 1 000 RPD · 800 tok/s",
-        "vision":     False,
-        "type":       "openai_compat",
-        "base_url":   "https://api.groq.com/openai/v1",
+        "key": "groq_api_key", "env": "GROQ_API_KEY",
+        "url": "https://console.groq.com/keys", "prefix": "gsk_",
+        "models": ["llama-3.3-70b-versatile", "llama-4-scout-17b-16e-instruct", "gemma2-9b-it"],
+        "default": "llama-3.3-70b-versatile",
+        "quota": "Gratuit · 30 RPM · 1 000 RPD", "vision": False,
+        "type": "openai_compat", "base_url": "https://api.groq.com/openai/v1",
     },
-    "🔀 OpenRouter (Multi-modèles)": {
-        "key":        "openrouter_api_key",
-        "env":        "OPENROUTER_API_KEY",
-        "url":        "https://openrouter.ai/keys",
-        "prefix":     "sk-or-",
-        "models":     ["meta-llama/llama-4-maverick:free", "deepseek/deepseek-r1:free",
-                       "google/gemma-3-27b-it:free", "mistralai/mistral-7b-instruct:free",
-                       "qwen/qwen3-235b-a22b:free"],
-        "default":    "meta-llama/llama-4-maverick:free",
-        "quota":      "Gratuit · ~50 req/jour · accès 200+ modèles",
-        "vision":     False,
-        "type":       "openai_compat",
-        "base_url":   "https://openrouter.ai/api/v1",
+    "🔀 OpenRouter": {
+        "key": "openrouter_api_key", "env": "OPENROUTER_API_KEY",
+        "url": "https://openrouter.ai/keys", "prefix": "sk-or-",
+        "models": ["meta-llama/llama-4-maverick:free", "deepseek/deepseek-r1:free",
+                   "google/gemma-3-27b-it:free", "qwen/qwen3-235b-a22b:free"],
+        "default": "meta-llama/llama-4-maverick:free",
+        "quota": "Gratuit · ~50 req/jour", "vision": False,
+        "type": "openai_compat", "base_url": "https://openrouter.ai/api/v1",
     },
-    "🇪🇺 Mistral AI (GDPR)": {
-        "key":        "mistral_api_key",
-        "env":        "MISTRAL_API_KEY",
-        "url":        "https://console.mistral.ai/api-keys",
-        "prefix":     "",
-        "models":     ["mistral-large-latest", "mistral-small-latest", "open-mistral-7b"],
-        "default":    "mistral-large-latest",
-        "quota":      "Gratuit · 1 req/s · 1 milliard tok/mois",
-        "vision":     False,
-        "type":       "openai_compat",
-        "base_url":   "https://api.mistral.ai/v1",
+    "🇪🇺 Mistral AI": {
+        "key": "mistral_api_key", "env": "MISTRAL_API_KEY",
+        "url": "https://console.mistral.ai/api-keys", "prefix": "",
+        "models": ["mistral-large-latest", "mistral-small-latest", "open-mistral-7b"],
+        "default": "mistral-large-latest",
+        "quota": "Gratuit · 1 req/s", "vision": False,
+        "type": "openai_compat", "base_url": "https://api.mistral.ai/v1",
     },
-    "🔍 Cohere (RAG/Search)": {
-        "key":        "cohere_api_key",
-        "env":        "COHERE_API_KEY",
-        "url":        "https://dashboard.cohere.com/api-keys",
-        "prefix":     "",
-        "models":     ["command-r-plus", "command-r", "command-a-03-2025"],
-        "default":    "command-r-plus",
-        "quota":      "Gratuit · 20 RPM · 1 000 req/mois",
-        "vision":     False,
-        "type":       "cohere",
+    "🔍 Cohere": {
+        "key": "cohere_api_key", "env": "COHERE_API_KEY",
+        "url": "https://dashboard.cohere.com/api-keys", "prefix": "",
+        "models": ["command-r-plus", "command-r", "command-a-03-2025"],
+        "default": "command-r-plus",
+        "quota": "Gratuit · 20 RPM · 1 000 req/mois", "vision": False, "type": "cohere",
     },
-    "🇨🇳 Zhipu AI / GLM (Gratuit illimité)": {
-        "key":        "zhipu_api_key",
-        "env":        "ZHIPU_API_KEY",
-        "url":        "https://open.bigmodel.cn/usercenter/apikeys",
-        "prefix":     "",
-        "models":     ["glm-4v-flash", "glm-4-flash", "glm-4-plus"],
-        "default":    "glm-4v-flash",
-        "quota":      "Gratuit · Limites non documentées · Vision OK",
-        "vision":     True,
-        "type":       "openai_compat",
-        "base_url":   "https://open.bigmodel.cn/api/paas/v4",
+    "🇨🇳 Zhipu GLM": {
+        "key": "zhipu_api_key", "env": "ZHIPU_API_KEY",
+        "url": "https://open.bigmodel.cn/usercenter/apikeys", "prefix": "",
+        "models": ["glm-4v-flash", "glm-4-flash", "glm-4-plus"],
+        "default": "glm-4v-flash",
+        "quota": "Gratuit", "vision": True,
+        "type": "openai_compat", "base_url": "https://open.bigmodel.cn/api/paas/v4",
     },
-    "🧠 Cerebras (Très rapide)": {
-        "key":        "cerebras_api_key",
-        "env":        "CEREBRAS_API_KEY",
-        "url":        "https://cloud.cerebras.ai/platform",
-        "prefix":     "csk-",
-        "models":     ["llama-3.3-70b", "qwen3-235b", "llama-4-scout-17b"],
-        "default":    "llama-3.3-70b",
-        "quota":      "Gratuit · 30 RPM · 14 400 RPD",
-        "vision":     False,
-        "type":       "openai_compat",
-        "base_url":   "https://api.cerebras.ai/v1",
+    "🧠 Cerebras": {
+        "key": "cerebras_api_key", "env": "CEREBRAS_API_KEY",
+        "url": "https://cloud.cerebras.ai/platform", "prefix": "csk-",
+        "models": ["llama-3.3-70b", "qwen3-235b", "llama-4-scout-17b"],
+        "default": "llama-3.3-70b",
+        "quota": "Gratuit · 30 RPM", "vision": False,
+        "type": "openai_compat", "base_url": "https://api.cerebras.ai/v1",
     },
-    "🤗 Hugging Face (10 000 modèles)": {
-        "key":        "hf_api_key",
-        "env":        "HF_API_KEY",
-        "url":        "https://huggingface.co/settings/tokens",
-        "prefix":     "hf_",
-        "models":     ["mistralai/Mixtral-8x7B-Instruct-v0.1",
-                       "meta-llama/Llama-3.3-70B-Instruct",
-                       "Qwen/Qwen2.5-72B-Instruct"],
-        "default":    "mistralai/Mixtral-8x7B-Instruct-v0.1",
-        "quota":      "Gratuit · Serverless Inference · modèles <10GB",
-        "vision":     False,
-        "type":       "huggingface",
+    "🤗 Hugging Face": {
+        "key": "hf_api_key", "env": "HF_API_KEY",
+        "url": "https://huggingface.co/settings/tokens", "prefix": "hf_",
+        "models": ["mistralai/Mixtral-8x7B-Instruct-v0.1",
+                   "meta-llama/Llama-3.3-70B-Instruct",
+                   "Qwen/Qwen2.5-72B-Instruct"],
+        "default": "mistralai/Mixtral-8x7B-Instruct-v0.1",
+        "quota": "Gratuit · Serverless", "vision": False, "type": "huggingface",
     },
-    "🐙 GitHub Models (GPT-4o gratuit)": {
-        "key":        "github_api_key",
-        "env":        "GITHUB_TOKEN",
-        "url":        "https://github.com/settings/tokens",
-        "prefix":     "github_pat_",
-        "models":     ["openai/gpt-4o", "openai/gpt-4.1",
-                       "meta-llama/Llama-3.3-70B-Instruct",
-                       "deepseek/DeepSeek-R1", "mistral-ai/Mistral-Large-2411"],
-        "default":    "openai/gpt-4o",
-        "quota":      "Gratuit · 15 RPM · 150 req/jour · Fine-grained PAT",
-        "vision":     True,
-        "type":       "github_models",
-        "base_url":   "https://models.github.ai/inference",
-        "note":       "Token Fine-grained PAT avec permission models:read requis",
+    "🐙 GitHub Models": {
+        "key": "github_api_key", "env": "GITHUB_TOKEN",
+        "url": "https://github.com/settings/tokens", "prefix": "github_pat_",
+        "models": ["openai/gpt-4o", "openai/gpt-4.1",
+                   "meta-llama/Llama-3.3-70B-Instruct",
+                   "deepseek/DeepSeek-R1"],
+        "default": "openai/gpt-4o",
+        "quota": "Gratuit · 15 RPM · 150 req/jour", "vision": True,
+        "type": "github_models", "base_url": "https://models.github.ai/inference",
+        "note": "Fine-grained PAT avec permission models:read requis",
     },
 }
 
@@ -1518,49 +1474,33 @@ def get_api_key_for_provider(provider_name):
 
 
 def ia_call(prompt_text, image_bytes=None, json_mode=False):
-    """
-    Appel unifié vers le fournisseur IA actif.
-    Supporte : Anthropic, Google, Groq, OpenRouter, Mistral, Cohere,
-               Zhipu, Cerebras, HuggingFace, GitHub Models.
-    """
+    """Appel unifié vers le fournisseur IA actif."""
     import urllib.error
-
     provider_name = get_active_provider()
-    model         = get_active_model()
-    api_key       = get_api_key_for_provider(provider_name)
-    cfg           = IA_PROVIDERS.get(provider_name, {})
-    ptype         = cfg.get("type", "")
-
+    model = get_active_model()
+    api_key = get_api_key_for_provider(provider_name)
+    cfg = IA_PROVIDERS.get(provider_name, {})
+    ptype = cfg.get("type", "")
     if not api_key:
         return None
-
     try:
-        # ── 1. ANTHROPIC ──────────────────────────────────────────────────
         if ptype == "anthropic" and ANTHROPIC_OK:
             client = anthropic.Anthropic(api_key=api_key)
             content = []
             if image_bytes and cfg.get("vision"):
-                content.append({
-                    "type": "image",
+                content.append({"type": "image",
                     "source": {"type": "base64", "media_type": "image/jpeg",
-                               "data": base64.b64encode(image_bytes).decode()}
-                })
+                               "data": base64.b64encode(image_bytes).decode()}})
             content.append({"type": "text", "text": prompt_text})
             resp = client.messages.create(model=model, max_tokens=2000,
                                           messages=[{"role": "user", "content": content}])
             return resp.content[0].text
 
-        # ── 2. GOOGLE (Gemini API) ────────────────────────────────────────
         elif ptype == "google":
-            import urllib.request
             parts = []
             if image_bytes and cfg.get("vision"):
-                parts.append({
-                    "inline_data": {
-                        "mime_type": "image/jpeg",
-                        "data": base64.b64encode(image_bytes).decode()
-                    }
-                })
+                parts.append({"inline_data": {"mime_type": "image/jpeg",
+                                              "data": base64.b64encode(image_bytes).decode()}})
             parts.append({"text": prompt_text})
             payload = json.dumps({"contents": [{"parts": parts}]}).encode()
             url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -1571,27 +1511,18 @@ def ia_call(prompt_text, image_bytes=None, json_mode=False):
                 data = json.loads(r.read())
             return data["candidates"][0]["content"]["parts"][0]["text"]
 
-        # ── 3. COHERE v2 ──────────────────────────────────────────────────
         elif ptype == "cohere":
-            import urllib.request
-            body = {
-                "model":    model,
-                "messages": [{"role": "user", "content": prompt_text}],
-                "max_tokens": 2000,
-                "temperature": 0.3,
-            }
+            body = {"model": model,
+                    "messages": [{"role": "user", "content": prompt_text}],
+                    "max_tokens": 2000, "temperature": 0.3}
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
             payload = json.dumps(body).encode()
-            req = urllib.request.Request(
-                "https://api.cohere.com/v2/chat",
+            req = urllib.request.Request("https://api.cohere.com/v2/chat",
                 data=payload,
-                headers={
-                    "Content-Type":  "application/json",
-                    "Authorization": f"Bearer {api_key}",
-                    "Accept":        "application/json",
-                }
-            )
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {api_key}",
+                         "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=60) as r:
                 data = json.loads(r.read())
             msg = data.get("message", {})
@@ -1600,25 +1531,15 @@ def ia_call(prompt_text, image_bytes=None, json_mode=False):
                 return content[0].get("text", str(content))
             return str(content)
 
-        # ── 4. HUGGING FACE ───────────────────────────────────────────────
         elif ptype == "huggingface":
-            import urllib.request
-            body = {
-                "model":    model,
-                "messages": [{"role": "user", "content": prompt_text}],
-                "max_tokens": 1800,
-                "temperature": 0.4,
-                "stream": False,
-            }
+            body = {"model": model,
+                    "messages": [{"role": "user", "content": prompt_text}],
+                    "max_tokens": 1800, "temperature": 0.4, "stream": False}
             payload = json.dumps(body).encode()
             url = "https://api-inference.huggingface.co/v1/chat/completions"
-            req = urllib.request.Request(
-                url, data=payload,
-                headers={
-                    "Content-Type":  "application/json",
-                    "Authorization": f"Bearer {api_key}",
-                }
-            )
+            req = urllib.request.Request(url, data=payload,
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {api_key}"})
             with urllib.request.urlopen(req, timeout=90) as r:
                 data = json.loads(r.read())
             if "choices" in data:
@@ -1630,21 +1551,14 @@ def ia_call(prompt_text, image_bytes=None, json_mode=False):
                 return full
             return str(data)
 
-        # ── 5. OPENAI-COMPATIBLE (Groq, OpenRouter, Mistral, Cerebras, Zhipu) ──
         elif ptype == "openai_compat":
-            import urllib.request
             base_url = cfg.get("base_url", "")
             messages = []
             if image_bytes and cfg.get("vision"):
-                messages.append({
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url",
-                         "image_url": {"url": f"data:image/jpeg;base64,"
-                                              f"{base64.b64encode(image_bytes).decode()}"}},
-                        {"type": "text", "text": prompt_text}
-                    ]
-                })
+                messages.append({"role": "user", "content": [
+                    {"type": "image_url",
+                     "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode()}"}},
+                    {"type": "text", "text": prompt_text}]})
             else:
                 messages.append({"role": "user", "content": prompt_text})
             body = {"model": model, "messages": messages,
@@ -1663,46 +1577,31 @@ def ia_call(prompt_text, image_bytes=None, json_mode=False):
                 data = json.loads(r.read())
             return data["choices"][0]["message"]["content"]
 
-        # ── 6. GITHUB MODELS ──────────────────────────────────────────────
         elif ptype == "github_models":
-            import urllib.request
             endpoint = "https://models.github.ai/inference/chat/completions"
             messages = []
             if image_bytes and cfg.get("vision"):
-                messages.append({
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url",
-                         "image_url": {
-                             "url": f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode()}"
-                         }},
-                        {"type": "text", "text": prompt_text}
-                    ]
-                })
+                messages.append({"role": "user", "content": [
+                    {"type": "image_url",
+                     "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode()}"}},
+                    {"type": "text", "text": prompt_text}]})
             else:
                 messages.append({"role": "user", "content": prompt_text})
-            body = {
-                "model":       model,
-                "messages":    messages,
-                "max_tokens":  2000,
-                "temperature": 0.3,
-            }
+            body = {"model": model, "messages": messages,
+                    "max_tokens": 2000, "temperature": 0.3}
             if json_mode and model.startswith("openai/"):
                 body["response_format"] = {"type": "json_object"}
             payload = json.dumps(body).encode()
-            headers = {
-                "Content-Type":         "application/json",
-                "Accept":               "application/vnd.github+json",
-                "Authorization":        f"Bearer {api_key}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            }
+            headers = {"Content-Type": "application/json",
+                       "Accept": "application/vnd.github+json",
+                       "Authorization": f"Bearer {api_key}",
+                       "X-GitHub-Api-Version": "2022-11-28"}
             req = urllib.request.Request(endpoint, data=payload, headers=headers)
             with urllib.request.urlopen(req, timeout=90) as r:
                 data = json.loads(r.read())
             return data["choices"][0]["message"]["content"]
 
         return None
-
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -1711,16 +1610,14 @@ def ia_call(prompt_text, image_bytes=None, json_mode=False):
             pass
         if e.code == 401:
             if ptype == "github_models":
-                return (f"❌ GitHub Models — Authentification échouée (401).\n"
-                        f"→ Utilisez un Fine-grained PAT (github_pat_...)\n"
-                        f"→ Permission requise : Models → Read-only")
-            return f"❌ Erreur {provider_name} : HTTP 401 — vérifiez votre clé API. {body}"
+                return ("❌ GitHub Models — Auth échouée (401).\n"
+                        "→ Utilisez un Fine-grained PAT (github_pat_...)\n"
+                        "→ Permission : Models → Read-only")
+            return f"❌ Erreur {provider_name} : HTTP 401 — vérifiez la clé. {body}"
         elif e.code == 404:
-            return f"❌ Erreur {provider_name} : HTTP 404 — endpoint ou modèle introuvable. {body}"
+            return f"❌ Erreur {provider_name} : HTTP 404 — endpoint/modèle introuvable. {body}"
         elif e.code == 429:
-            return f"❌ Erreur {provider_name} : Quota dépassé (429) — attendez quelques minutes. {body}"
-        elif e.code == 422:
-            return f"❌ Erreur {provider_name} : Paramètres invalides (422). {body}"
+            return f"❌ Erreur {provider_name} : Quota dépassé (429). {body}"
         else:
             return f"❌ Erreur {provider_name} : HTTP {e.code} {e.reason}. {body}"
     except Exception as e:
@@ -1728,13 +1625,11 @@ def ia_call(prompt_text, image_bytes=None, json_mode=False):
 
 
 def ia_call_json(prompt_text, image_bytes=None):
-    """Appel IA avec retour JSON parsé. Tolérant au texte avant/après."""
+    """Appel IA avec retour JSON parsé (tolérant au texte autour)."""
     result = ia_call(prompt_text, image_bytes, json_mode=True)
     if not result or result.startswith("❌"):
         return {"error": result or "Pas de réponse"}
     text = result.strip()
-    
-    # Nettoyer les balises markdown
     if "```" in text:
         parts = text.split("```")
         for p in parts:
@@ -1745,164 +1640,67 @@ def ia_call_json(prompt_text, image_bytes=None):
                 text = p.strip()
                 break
         else:
-            # Si aucun bloc JSON trouvé, prendre le dernier bloc
             text = parts[-1].strip()
-    
-    # Chercher un objet JSON avec regex (supporte les objets imbriqués)
-    import re
     match = re.search(r'(\{.*\})', text, re.DOTALL)
     if match:
         try:
             return json.loads(match.group(1))
         except Exception:
             pass
-    
-    # Essayer de trouver un tableau JSON
     match = re.search(r'(\[.*\])', text, re.DOTALL)
     if match:
         try:
             return json.loads(match.group(1))
         except Exception:
             pass
-    
     return {"error": f"JSON invalide : {text[:200]}"}
 
-
 # ════════════════════════════════════════════════════════════════════════════
-# FONCTIONS IA MÉTIER — utilisent ia_call()
+# FONCTIONS IA MÉTIER
 # ════════════════════════════════════════════════════════════════════════════
-
 def ia_analyser_morphometrie(aile, largeur, cubital, glossa, tomentum, pigmentation,
                               race_algo, confiance, image_bytes=None):
-    pname = get_active_provider()
-    model = get_active_model()
-    prompt = f"""Tu es expert apicole et morphométriste spécialisé dans la classification des races d'abeilles selon Ruttner (1988).
-
-Voici les mesures morphométriques relevées sur une abeille :
-- Longueur aile antérieure : {aile} mm
-- Largeur aile : {largeur} mm
-- Indice cubital : {cubital}
-- Longueur glossa : {glossa} mm
-- Tomentum (densité poils thorax 0-3) : {tomentum}
-- Pigmentation scutellum : {pigmentation}
-
-L'algorithme local a classifié : **{race_algo}** avec {confiance}% de confiance.
-Modèle IA utilisé : {pname} / {model}
-
-Effectue une analyse morphométrique complète en français selon ce plan :
-
-## 1. Validation de la classification
-- Confirme ou nuance la race {race_algo} selon les valeurs Ruttner 1988
-- Ton niveau de confiance personnel (0-100%)
-- Comparaison avec A.m. intermissa, sahariensis, ligustica, carnica
-
-## 2. Scores de production (note /5 ⭐)
-- 🍯 **Miel** : X/5 — justification (rendement kg/ruche/an estimé)
-- 🌼 **Pollen** : X/5 — justification
-- 🟤 **Propolis** : X/5 — justification
-- 👑 **Gelée royale** : X/5 — justification (taux 10-HDA estimé)
-
-## 3. Caractéristiques comportementales
-Douceur, essaimage, économie hivernale, résistance varroa (2-3 lignes)
-
-## 4. Recommandations stratégiques (3 actions concrètes)
-- Action 1 :
-- Action 2 :
-- Action 3 :
-
-## 5. Compatibilité avec l'environnement nord-africain (Algérie/Maroc/Tunisie)
-Court paragraphe sur l'adaptation de cette race au climat méditerranéen/saharien.
-
-Sois précis, concis, vocabulaire apicole professionnel."""
+    prompt = f"""Tu es expert apicole et morphométriste (Ruttner 1988).
+Mesures : aile {aile}mm, largeur {largeur}mm, cubital {cubital}, glossa {glossa}mm,
+tomentum {tomentum}, pigmentation {pigmentation}.
+Classification locale : {race_algo} ({confiance}%).
+Analyse en français : 1) Validation race 2) Scores production /5 (miel, pollen, propolis, gelée)
+3) Comportement 4) 3 recommandations 5) Adaptation nord-africaine."""
     return ia_call(prompt, image_bytes)
 
 
 def ia_analyser_environnement(description_env, latitude=None, longitude=None,
                                saison="printemps", image_bytes=None):
-    pname = get_active_provider()
-    coords_str = f"Coordonnées : {latitude:.4f}°N, {longitude:.4f}°E" if latitude else ""
-    prompt = f"""Tu es expert apicole senior, botaniste et écologue spécialisé dans l'analyse des environnements mellifères méditerranéens et nord-africains.
-
-Zone à analyser :
-{coords_str}
-Saison : {saison}
-Description : {description_env}
-IA utilisée : {pname}
-
-Effectue une analyse environnementale mellifère COMPLÈTE en français :
-
-## 🌿 1. Flore identifiée et potentiel mellifère
-Pour chaque espèce présente ou probable :
-| Espèce | Source | Période | Qualité |
-(Nectar / Pollen / Résine / Mixte — Excellente/Bonne/Moyenne/Faible)
-
-## 📊 2. Scores de production (note /5 ⭐)
-- 🍯 **MIEL** : X/5 — (type floral, saveur probable, rendement estimé kg/ruche/an, période)
-- 🌼 **POLLEN** : X/5 — (diversité, richesse protéique %, couleurs)
-- 🟤 **PROPOLIS** : X/5 — (espèces résineuses, qualité antibactérienne estimée)
-- 👑 **GELÉE ROYALE** : X/5 — (disponibilité protéines+sucres, taux 10-HDA estimé)
-
-## 🌡️ 3. Analyse microclimatique
-- Exposition, altitude, humidité, vent, eau permanente
-- Risques : pesticides, sécheresse, concurrence, prédateurs
-- Points forts spécifiques à cette zone
-
-## 🎯 4. Verdict global
-- Potentiel global : [Faible/Modéré/Élevé/Exceptionnel]
-- Indice mellifère : X/10
-- Production principale recommandée : [Miel/Pollen/Propolis/Gelée royale/Mixte]
-- Capacité de charge : X ruches/100 ha
-
-## 🐝 5. Plan d'action (5 recommandations)
-- Race d'abeille la plus adaptée à cette zone
-- Mois optimal d'installation des ruches
-- Période de récolte recommandée
-- 3 améliorations pour maximiser la production
-
-Données chiffrées obligatoires. Références botaniques locales nord-africaines si possible."""
+    coords = f"{latitude:.4f}°N, {longitude:.4f}°E" if latitude else ""
+    prompt = f"""Expert apicole/botaniste. Zone : {coords} · Saison : {saison} · {description_env}.
+Analyse en français : flore mellifère (tableau), scores /5 (miel, pollen, propolis, gelée),
+microclimat, verdict global, plan d'action 5 points."""
     return ia_call(prompt, image_bytes)
 
 
 def ia_analyser_zone_carto(nom_zone, flore, superficie, ndvi, potentiel, type_zone,
                             latitude=None, longitude=None):
-    coords_str = f"à {latitude:.4f}°N, {longitude:.4f}°E" if latitude else ""
-    prompt = f"""Tu es expert apicole et écologue. Analyse cette zone mellifère cartographiée.
-
-Zone : {nom_zone} {coords_str}
-Type : {type_zone} | Flore : {flore} | Superficie : {superficie} ha
-NDVI : {ndvi} (0=sol nu → 1=végétation dense) | Potentiel estimé : {potentiel}
-
-Réponds UNIQUEMENT avec un objet JSON valide (pas de texte avant/après, pas de markdown) :
-{{
-  "diagnostic": {{"potentiel_global":"Élevé","indice_mellifere":8,"capacite_ruches":12,"saison_pic":"Avril-Juin"}},
-  "scores": {{
-    "miel":{{"note":4,"etoiles":"⭐⭐⭐⭐","detail":"Nectar abondant — jujubier dominant"}},
-    "pollen":{{"note":3,"etoiles":"⭐⭐⭐","detail":"Diversité florale correcte"}},
-    "propolis":{{"note":2,"etoiles":"⭐⭐","detail":"Quelques résines disponibles"}},
-    "gelee_royale":{{"note":3,"etoiles":"⭐⭐⭐","detail":"Protéines disponibles printemps"}}
-  }},
-  "flore_identifiee":[
-    {{"espece":"Ziziphus lotus","nectar":true,"pollen":true,"resine":false,"periode":"Avr-Juin","qualite":"Excellente"}}
-  ],
-  "risques":["Sécheresse estivale","Faible diversité florale en été"],
-  "recommandations":["Installer 8-12 ruches en mars","Récolter miel en juin","Prévoir nourrissement été"],
-  "race_adaptee":"intermissa",
-  "resume":"Zone mellifère de haute valeur — potentiel miel jujubier exceptionnel au printemps."
-}}"""
+    coords = f"à {latitude:.4f}, {longitude:.4f}" if latitude else ""
+    prompt = f"""Zone {nom_zone} {coords} · {type_zone} · flore {flore} · {superficie}ha
+· NDVI {ndvi} · potentiel {potentiel}.
+Réponds UNIQUEMENT en JSON :
+{{"diagnostic":{{"potentiel_global":"Élevé","indice_mellifere":8,"capacite_ruches":12,"saison_pic":"Avr-Juin"}},
+"scores":{{"miel":{{"note":4,"detail":"..."}},"pollen":{{"note":3,"detail":"..."}},
+"propolis":{{"note":2,"detail":"..."}},"gelee_royale":{{"note":3,"detail":"..."}}}},
+"flore_identifiee":[{{"espece":"...","nectar":true,"pollen":true,"periode":"Avr-Juin","qualite":"Excellente"}}],
+"risques":["..."],"recommandations":["..."],"race_adaptee":"intermissa","resume":"..."}}"""
     return ia_call_json(prompt)
 
 
 def afficher_resultat_ia(texte, titre="🤖 Analyse IA"):
     provider = get_active_provider()
-    model    = get_active_model()
+    model = get_active_model()
     st.markdown(f"""
     <div style='background:linear-gradient(135deg,#161B27,#1E2535);
                 border:1px solid #C8820A;border-left:4px solid #C8820A;
                 border-radius:10px;padding:20px;margin:16px 0;'>
-        <div style='display:flex;align-items:center;justify-content:space-between;margin-bottom:12px'>
-            <div style='font-family:Playfair Display,serif;font-size:1rem;font-weight:600;color:#F5A623'>
-                🤖 {titre}
-            </div>
+        <div style='display:flex;justify-content:space-between;margin-bottom:12px'>
+            <div style='font-size:1rem;font-weight:600;color:#F5A623'>🤖 {titre}</div>
             <div style='font-size:.7rem;background:#1E2010;color:#A8B4CC;border:1px solid #2E3A52;
                         border-radius:20px;padding:2px 10px'>{provider} · {model}</div>
         </div>
@@ -1912,15 +1710,10 @@ def afficher_resultat_ia(texte, titre="🤖 Analyse IA"):
     st.markdown("</div></div>", unsafe_allow_html=True)
 
 
-def afficher_resultat_ia_zone(texte, titre="🤖 Analyse IA"):
-    afficher_resultat_ia(texte, titre)
-
-
 def widget_ia_selector():
     provider_names = list(IA_PROVIDERS.keys())
     current = get_active_provider()
     idx = provider_names.index(current) if current in provider_names else 0
-
     with st.expander("🤖 Choisir le fournisseur IA", expanded=False):
         col1, col2 = st.columns([1.5, 1])
         with col1:
@@ -1932,79 +1725,56 @@ def widget_ia_selector():
             current_model = get_setting("ia_model", cfg["default"])
             idx_m = models.index(current_model) if current_model in models else 0
             sel_model = st.selectbox("Modèle", models, index=idx_m, key="ia_model_select")
-
         st.markdown(f"""
         <div style='font-size:.78rem;color:#A8B4CC;background:#0F1117;border-radius:6px;
-                    padding:8px 12px;margin:6px 0;line-height:1.6'>
+                    padding:8px 12px;margin:6px 0'>
         📊 <b>Quota :</b> {cfg['quota']}<br>
-        🖼️ <b>Vision (photo) :</b> {'✅ Oui' if cfg['vision'] else '❌ Texte seul'}<br>
-        🔑 <b>Obtenir la clé :</b> <a href='{cfg['url']}' target='_blank'>{cfg['url']}</a>
+        🖼️ <b>Vision :</b> {'✅ Oui' if cfg['vision'] else '❌ Texte seul'}<br>
+        🔑 <b>Clé :</b> <a href='{cfg['url']}' target='_blank'>{cfg['url']}</a>
         {f"<br>⚠️ <b>Note :</b> {cfg['note']}" if cfg.get('note') else ""}
         </div>
         """, unsafe_allow_html=True)
-
         if cfg.get("type") == "github_models":
-            st.markdown("""
-            <div style='background:#0D1A2A;border:1px solid #1A3A5C;border-radius:6px;
-                        padding:10px 14px;font-size:.78rem;color:#F0F4FF;margin-bottom:8px'>
-            <b>🐙 Comment créer le bon token GitHub :</b><br>
-            1. Allez sur <a href='https://github.com/settings/personal-access-tokens/new' target='_blank'>
-               github.com/settings/personal-access-tokens/new</a><br>
-            2. Choisissez <b>"Fine-grained personal access token"</b><br>
-            3. Dans <b>Permissions → Account permissions</b> → <b>Models</b> → <b>Read-only</b><br>
-            4. Cliquez <b>Generate token</b> → copiez le token (<code>github_pat_...</code>)<br>
-            5. <b>⚠️ Les tokens classiques <code>ghp_...</code> ne fonctionnent PAS</b>
-            </div>
-            """, unsafe_allow_html=True)
-
+            st.info("🐙 Créez un Fine-grained PAT → Permissions Account → Models: Read-only")
         api_key = get_api_key_for_provider(sel)
-        new_key = st.text_input(
-            f"Clé API {sel.split('(')[0].strip()}",
-            value=api_key, type="password",
-            placeholder=cfg.get("prefix", "") + "...",
-            key=f"key_input_{sel}"
-        )
-
-        col_s1, col_s2 = st.columns(2)
-        if col_s1.button("💾 Sauvegarder & Activer", key="save_ia_provider"):
-            conn = get_db()
-            if new_key:
-                conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
-                             (cfg["key"], new_key))
-            conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_provider',?)", (sel,))
-            conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_model',?)", (sel_model,))
-            conn.commit()
-            conn.close()
-            log_action("Fournisseur IA changé", f"{sel} / {sel_model}")
-            st.success(f"✅ {sel} activé — modèle {sel_model}")
-            st.rerun()
-        if col_s2.button("🔬 Tester la connexion", key="test_ia_provider"):
+        new_key = st.text_input(f"Clé API {sel.split('(')[0].strip()}",
+                                 value=api_key, type="password",
+                                 placeholder=cfg.get("prefix", "") + "...",
+                                 key=f"key_input_{sel}")
+        c1, c2 = st.columns(2)
+        if c1.button("💾 Sauvegarder & Activer", key="save_ia_provider"):
             conn = get_db()
             if new_key:
                 conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (cfg["key"], new_key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_provider',?)", (sel,))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_model',?)", (sel_model,))
-            conn.commit()
-            conn.close()
-            with st.spinner("Test en cours..."):
-                r = ia_call("Réponds uniquement : 'ApiTrack Pro IA OK' en français.")
+            conn.commit(); conn.close()
+            log_action("Fournisseur IA changé", f"{sel} / {sel_model}")
+            st.success(f"✅ {sel} activé")
+            st.rerun()
+        if c2.button("🔬 Tester la connexion", key="test_ia_provider"):
+            conn = get_db()
+            if new_key:
+                conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (cfg["key"], new_key))
+            conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_provider',?)", (sel,))
+            conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_model',?)", (sel_model,))
+            conn.commit(); conn.close()
+            with st.spinner("Test..."):
+                r = ia_call("Réponds uniquement : 'ApiTrack Pro IA OK'.")
             if r and "OK" in r:
                 st.success(f"✅ {r.strip()}")
             elif r:
                 st.warning(f"Réponse : {r[:200]}")
             else:
-                st.error("❌ Pas de réponse. Vérifiez la clé API.")
-
+                st.error("❌ Pas de réponse.")
     api_key = get_api_key_for_provider(get_active_provider())
-    prov    = get_active_provider()
-    mod     = get_active_model()
     if api_key:
         st.markdown(f"<div style='font-size:.75rem;color:#6EE7B7;margin-bottom:8px'>"
-                    f"✅ IA active : <b>{prov}</b> · <code>{mod}</code></div>",
+                    f"✅ IA active : <b>{get_active_provider()}</b> · <code>{get_active_model()}</code></div>",
                     unsafe_allow_html=True)
         return True
     else:
-        st.warning(f"⚠️ Configurez une clé API pour **{prov}** (voir le sélecteur ci-dessus).")
+        st.warning(f"⚠️ Configurez une clé pour **{get_active_provider()}**.")
         return False
 
 
@@ -2013,93 +1783,48 @@ def widget_cle_api():
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# NOUVELLES FONCTIONS : PHOTOGRAMMÉTRIE (détection pièce 10 DA + mesure)
+# PHOTOGRAMMÉTRIE (pièce 10 DA)
 # ════════════════════════════════════════════════════════════════════════════
-
 def detect_piece_and_measure(image_bytes):
-    """
-    Détecte la pièce de 10 DA (cercle) et mesure l'abeille.
-    Retourne un dict avec les mesures en mm.
-    """
     if not CV2_OK:
-        return {"error": "OpenCV non installé. Installez opencv-python."}
-    # Convertir bytes -> numpy array
+        return {"error": "OpenCV non installé."}
     np_arr = np.frombuffer(image_bytes, np.uint8)
     img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
     if img is None:
         return {"error": "Impossible de décoder l'image."}
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    # Détection des cercles (Hough Circles)
     circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, dp=1.2, minDist=100,
-                               param1=50, param2=30, minRadius=20, maxRadius=200)
+                                param1=50, param2=30, minRadius=20, maxRadius=200)
     if circles is None or len(circles[0]) == 0:
-        return {"error": "Aucune pièce détectée. Vérifiez que la pièce de 10 DA est bien visible."}
-    # Prendre le premier cercle détecté (supposé être la pièce)
+        return {"error": "Aucune pièce détectée."}
     circle = circles[0][0]
-    center = (int(circle[0]), int(circle[1]))
     radius = int(circle[2])
     diametre_px = 2 * radius
-    # Diamètre réel de la pièce de 10 DA = 20 mm
-    DIAMETRE_REEL_MM = 20.0
-    echelle_mm_par_px = DIAMETRE_REEL_MM / diametre_px
-
-    # Détection de l'abeille (contour)
-    # On cherche le plus grand contour après seuillage
+    echelle = 20.0 / diametre_px
     _, thresh = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY_INV)
     contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
-        return {"error": "Aucun contour d'abeille détecté."}
-    # On suppose que l'abeille est le plus grand contour (hors cercle)
-    bee_contour = max(contours, key=cv2.contourArea)
-    # Dimensions approximatives : rectangle englobant
-    x, y, w, h = cv2.boundingRect(bee_contour)
-    # La longueur de l'aile n'est pas directement mesurable par bounding box.
-    # On va estimer la longueur de l'abeille (tête + thorax + abdomen)
-    longueur_abeille_px = max(w, h)  # approximation
-    # Largeur de l'aile? Difficile. On va faire simple: on mesure la longueur de l'aile via un autre contour?
-    # Pour rester simple, on demande à l'utilisateur de cliquer sur l'aile? Mais la demande est "mesure automatique".
-    # On peut essayer de détecter les ailes par analyse de forme (contours dans la région haute).
-    # Ici, on va utiliser une heuristique : la longueur d'aile est environ 1/3 de la longueur totale pour Apis mellifera.
-    # Ce n'est pas précis, mais c'est une démo.
-    # Alternative: on utilise l'IA pour la mesure, mais l'utilisateur veut une mesure locale.
-    # Je vais plutôt mesurer la longueur de l'abeille (tête+thorax+abdomen) et l'utilisateur pourra ajuster.
-
-    # Pour rester cohérent avec les champs de morphométrie, on calcule :
-    longueur_abeille_mm = longueur_abeille_px * echelle_mm_par_px
-    # Estimation empirique : l'aile antérieure fait environ 70% de la longueur du corps
-    longueur_aile_mm = longueur_abeille_mm * 0.7
-    largeur_aile_mm = longueur_aile_mm * 0.35  # ratio typique
-    indice_cubital = 2.3  # valeur par défaut (non mesurable)
-    glossa_mm = longueur_abeille_mm * 0.2  # approximation
-    tomentum = 2
-    pigmentation = "Brun foncé"
-
+        return {"error": "Aucun contour d'abeille."}
+    bee = max(contours, key=cv2.contourArea)
+    x, y, w, h = cv2.boundingRect(bee)
+    longueur_px = max(w, h)
+    longueur_mm = longueur_px * echelle
+    aile = longueur_mm * 0.7
     return {
-        "longueur_aile_mm": round(longueur_aile_mm, 2),
-        "largeur_aile_mm": round(largeur_aile_mm, 2),
-        "indice_cubital": indice_cubital,
-        "glossa_mm": round(glossa_mm, 2),
-        "tomentum": tomentum,
-        "pigmentation": pigmentation,
-        "echelle_mm_par_px": round(echelle_mm_par_px, 4),
-        "diametre_piece_px": diametre_px,
-        "longueur_corps_mm": round(longueur_abeille_mm, 2)
+        "longueur_aile_mm": round(aile, 2),
+        "largeur_aile_mm": round(aile * 0.35, 2),
+        "indice_cubital": 2.3,
+        "glossa_mm": round(longueur_mm * 0.2, 2),
+        "tomentum": 2,
+        "pigmentation": "Brun foncé",
+        "longueur_corps_mm": round(longueur_mm, 2),
     }
 
-# ════════════════════════════════════════════════════════════════════════════
-# NOUVELLE FONCTION : GÉOCODAGE (recherche de ville)
-# ════════════════════════════════════════════════════════════════════════════
 
 def geocode_ville(nom_ville):
-    """Utilise Nominatim pour obtenir les coordonnées d'une ville."""
     try:
         url = "https://nominatim.openstreetmap.org/search"
-        params = {
-            "q": nom_ville,
-            "format": "json",
-            "limit": 1,
-            "addressdetails": 0
-        }
+        params = {"q": nom_ville, "format": "json", "limit": 1}
         req = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
                                      headers={"User-Agent": "ApiTrackPro/3.0"})
         with urllib.request.urlopen(req, timeout=10) as r:
@@ -2112,3032 +1837,1170 @@ def geocode_ville(nom_ville):
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# FONCTIONS POUR LES NOUVELLES FONCTIONNALITÉS (assistant vocal, scan cadre, transhumance)
+# EXTRACTIONS IA (vocal, cadre, transhumance)
 # ════════════════════════════════════════════════════════════════════════════
-
 def extraire_inspection_ia(texte_transcrit):
-    """Utilise l'IA pour extraire les champs d'inspection depuis le texte vocal."""
-    prompt = f"""Tu es un assistant apicole spécialisé dans l'extraction de données d'inspection.
-
-À partir du texte suivant dicté par un apiculteur, extrait les informations suivantes au format JSON strict (sans texte additionnel) :
-
-Texte : "{texte_transcrit}"
-
-Retourne un objet JSON avec les clés suivantes (utilise null si absent) :
-{{
-    "varroa_pct": nombre (ex: 2.5),
-    "nb_cadres": entier (ex: 9),
-    "reine_vue": booléen (true/false),
-    "comportement": "calme" ou "nerveuse" ou "agressive" ou "tres calme",
-    "poids_kg": nombre (ex: 28.4),
-    "notes": "résumé des autres observations"
-}}
-
-Règles :
-- Si l'utilisateur dit "reine vue" -> true, "reine non vue" -> false
-- Varroa peut être dit "deux virgule cinq pourcent" -> 2.5
-- Comportement : "calme", "nerveuse", "agressive"
-- Ne retourne que le JSON, rien d'autre."""
+    prompt = f"""Extrait les données d'inspection depuis : "{texte_transcrit}".
+Réponds UNIQUEMENT en JSON : {{"varroa_pct":null,"nb_cadres":null,"reine_vue":null,
+"comportement":null,"poids_kg":null,"notes":null}}.
+Valeurs : comportement ∈ calme/nerveuse/agressive/tres calme."""
     return ia_call_json(prompt)
 
 
 def analyser_cadre_ia(image_bytes):
-    """Analyse une photo de cadre de couvain : compte abeilles, détecte reine, maladies, etc."""
-    prompt = """Tu es un expert en pathologie apicole et en vision par ordinateur. Analyse cette photo d'un cadre de ruche.
-
-Réponds UNIQUEMENT avec un objet JSON valide (pas de texte avant/après) :
-{
-    "nb_abeilles": entier (estimation visuelle du nombre d'abeilles adultes visibles),
-    "reine_detectee": booléen (true si la reine est visible sur la photo),
-    "varroa_visible": booléen (true si des varroas sont visibles sur les abeilles ou le couvain),
-    "maladies_detectees": ["loque_americaine", "loque_europeenne", "nosemose", "couvain_sac", "acarien", "aucune"],
-    "couvain_sain_pct": entier (estimation du pourcentage de couvain sain par rapport au total visible),
-    "recommandations": "courte phrase d'action recommandée",
-    "commentaire": "observations supplémentaires"
-}
-
-Règles :
-- Si une maladie est suspectée, ajoute-la dans maladies_detectees.
-- Sois précis et professionnel.
-- Si l'image est floue ou peu exploitable, indique-le dans commentaire."""
+    prompt = """Expert pathologie apicole. Analyse cette photo de cadre.
+Réponds UNIQUEMENT en JSON : {"nb_abeilles":0,"reine_detectee":false,"varroa_visible":false,
+"maladies_detectees":["aucune"],"couvain_sain_pct":100,"recommandations":"...","commentaire":"..."}"""
     return ia_call_json(prompt, image_bytes)
 
 
 def predire_transhumance_ia(lat, lon, description_zone="", periode_souhaitee="Printemps"):
-    """Génère une recommandation de transhumance très détaillée pour la zone et la période données."""
-    prompt = f"""Tu es un expert en transhumance apicole, botaniste et météorologue. 
-Analyse en profondeur la zone située aux coordonnées {lat:.4f}, {lon:.4f}.
-Nom du lieu approximatif : {description_zone}
-Période de transhumance souhaitée : {periode_souhaitee}
-
-Tu dois répondre UNIQUEMENT par un objet JSON valide, sans aucun texte avant ou après, sans balises markdown. Le JSON doit contenir les champs suivants (respecte exactement les noms) :
-
-{{
-    "resume_zone": "Description courte de la zone (type de paysage, altitude, climat général)",
-    "potentiel_miel": "excellent" / "bon" / "moyen" / "faible",
-    "periode_optimale_depart": "mois recommandé pour installer les ruches (si différent de la période souhaitée, justifie)",
-    "periode_optimale_retour": "mois recommandé pour quitter la zone",
-    "duree_sejour_jours": nombre entier,
-    "flore_dominante": "espèce mellifère principale pour la période souhaitée",
-    "flore_detaillee": [
-        {{
-            "espece": "nom scientifique et commun",
-            "type": "nectar" / "pollen" / "nectar+pollen" / "miellat",
-            "abondance": "abondante" / "moyenne" / "rare",
-            "periode_floraison": "mois de floraison",
-            "potentiel_mellifere": "élevé" / "moyen" / "faible",
-            "fleurit_pendant_periode": true/false
-        }}
-    ],
-    "plantes_en_fleur_periode": ["liste des espèces qui fleurissent pendant la période souhaitée"],
-    "meteo_moyenne": {{
-        "temp_printemps_c": "XX-YY",
-        "temp_ete_c": "XX-YY",
-        "temp_automne_c": "XX-YY",
-        "pluie_annuelle_mm": nombre,
-        "ensoleillement_heures": nombre,
-        "vent_dominant": "direction et force"
-    }},
-    "meteo_pendant_periode": {{
-        "temperature_moyenne_c": "XX-YY",
-        "precipitations_mm": nombre,
-        "risque_gel": "oui/non",
-        "risque_secheresse": "oui/non"
-    }},
-    "risques": ["risque1", "risque2", "risque3"],
-    "recommandations": ["recommandation1", "recommandation2", "recommandation3"],
-    "ressources_eau": "disponibilité en eau pour les abeilles",
-    "acces_ruches": "facilité d'accès et de transport",
-    "concurrence_apicole": "estimation de la présence d'autres apiculteurs"
-}}
-
-Remplis avec des données réalistes pour l'Algérie / Afrique du Nord. Sois précis sur les espèces végétales locales. Indique pour chaque espèce si elle est pollinifère, nectarifère ou les deux, et surtout si elle fleurit pendant la période demandée ({periode_souhaitee})."""
-    
+    prompt = f"""Expert transhumance apicole. Zone {lat:.4f},{lon:.4f} — {description_zone} — Période {periode_souhaitee}.
+Réponds UNIQUEMENT en JSON valide :
+{{"resume_zone":"...","potentiel_miel":"excellent|bon|moyen|faible",
+"periode_optimale_depart":"...","periode_optimale_retour":"...","duree_sejour_jours":30,
+"flore_dominante":"...","flore_detaillee":[{{"espece":"...","type":"nectar|pollen|nectar+pollen",
+"abondance":"abondante|moyenne|rare","periode_floraison":"...","potentiel_mellifere":"élevé|moyen|faible",
+"fleurit_pendant_periode":true}}],
+"plantes_en_fleur_periode":["..."],
+"meteo_moyenne":{{"temp_printemps_c":"15-25","temp_ete_c":"22-35","temp_automne_c":"15-28",
+"pluie_annuelle_mm":400,"ensoleillement_heures":2800,"vent_dominant":"NO modéré"}},
+"meteo_pendant_periode":{{"temperature_moyenne_c":"15-22","precipitations_mm":60,
+"risque_gel":"non","risque_secheresse":"non"}},
+"risques":["..."],"recommandations":["..."],
+"ressources_eau":"...","acces_ruches":"...","concurrence_apicole":"..."}}
+Données réalistes Algérie/Afrique du Nord."""
     result = ia_call_json(prompt)
-    
-    # Fallback intelligent si l'IA ne répond pas correctement
     if "error" in result or not isinstance(result, dict):
-        is_urban = any(keyword in description_zone.lower() for keyword in ["urban", "city", "centre", "rue", "boulevard", "tlemcen", "oran", "alger"])
-        # Déterminer les plantes selon la période
-        if "printemps" in periode_souhaitee.lower():
-            plantes_periode = ["Romarin", "Thym", "Oranger", "Amandier", "Jujubier"]
-            meteo_periode = {"temperature_moyenne_c": "15-22", "precipitations_mm": 60, "risque_gel": "non", "risque_secheresse": "non"}
-        elif "ete" in periode_souhaitee.lower():
-            plantes_periode = ["Lavande", "Eucalyptus", "Tournesol", "Figuier"]
-            meteo_periode = {"temperature_moyenne_c": "25-35", "precipitations_mm": 10, "risque_gel": "non", "risque_secheresse": "oui"}
-        elif "automne" in periode_souhaitee.lower():
-            plantes_periode = ["Caroube", "Olivier", "Lierre"]
-            meteo_periode = {"temperature_moyenne_c": "18-28", "precipitations_mm": 40, "risque_gel": "non", "risque_secheresse": "non"}
-        else:  # hiver
-            plantes_periode = ["Romarin (hivernal)", "Eucalyptus (floraison hiver)", "Arbousier"]
-            meteo_periode = {"temperature_moyenne_c": "8-15", "precipitations_mm": 80, "risque_gel": "oui", "risque_secheresse": "non"}
-        
-        if is_urban:
-            return {
-                "resume_zone": "Zone urbaine ou périurbaine avec peu de flore naturelle.",
-                "potentiel_miel": "faible",
-                "periode_optimale_depart": "Avril",
-                "periode_optimale_retour": "Mai",
-                "duree_sejour_jours": 30,
-                "flore_dominante": "Jardins ornementaux",
-                "flore_detaillee": [
-                    {"espece": "Orangers (Citrus sinensis)", "type": "nectar+pollen", "abondance": "moyenne", "periode_floraison": "Mars-Avril", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": "printemps" in periode_souhaitee.lower()},
-                    {"espece": "Laurier-rose", "type": "pollen", "abondance": "abondante", "periode_floraison": "Juin-Septembre", "potentiel_mellifere": "faible", "fleurit_pendant_periode": "ete" in periode_souhaitee.lower()}
-                ],
-                "plantes_en_fleur_periode": plantes_periode if not is_urban else ["Quelques arbres ornementaux"],
-                "meteo_moyenne": {
-                    "temp_printemps_c": "15-25", "temp_ete_c": "22-35", "temp_automne_c": "15-28",
-                    "pluie_annuelle_mm": 400, "ensoleillement_heures": 2800, "vent_dominant": "Nord-Ouest modéré"
-                },
-                "meteo_pendant_periode": meteo_periode,
-                "risques": ["Pollution", "Pesticides", "Peu de ressources mellifères"],
-                "recommandations": ["Déplacer vers zone rurale", "Transhumer en avril"],
-                "ressources_eau": "Fontaines, bassins",
-                "acces_ruches": "Bon accès routier",
-                "concurrence_apicole": "Faible"
-            }
-        else:
-            # Flore naturelle selon période
-            flore_detail = []
-            if "printemps" in periode_souhaitee.lower():
-                flore_detail = [
-                    {"espece": "Romarin (Rosmarinus officinalis)", "type": "nectar+pollen", "abondance": "abondante", "periode_floraison": "Fév-Mai", "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
-                    {"espece": "Thym (Thymus vulgaris)", "type": "nectar+pollen", "abondance": "abondante", "periode_floraison": "Avr-Juin", "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
-                    {"espece": "Jujubier (Ziziphus lotus)", "type": "nectar", "abondance": "moyenne", "periode_floraison": "Avr-Juin", "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
-                    {"espece": "Amandier", "type": "nectar+pollen", "abondance": "rare", "periode_floraison": "Fév-Mar", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                ]
-            elif "ete" in periode_souhaitee.lower():
-                flore_detail = [
-                    {"espece": "Lavande (Lavandula stoechas)", "type": "nectar+pollen", "abondance": "moyenne", "periode_floraison": "Mai-Juil", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                    {"espece": "Eucalyptus", "type": "nectar", "abondance": "moyenne", "periode_floraison": "Juin-Août", "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
-                    {"espece": "Tournesol", "type": "pollen", "abondance": "rare", "periode_floraison": "Juil-Août", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                ]
-            elif "automne" in periode_souhaitee.lower():
-                flore_detail = [
-                    {"espece": "Caroube (Ceratonia siliqua)", "type": "nectar", "abondance": "moyenne", "periode_floraison": "Sep-Oct", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                    {"espece": "Olivier", "type": "pollen", "abondance": "abondante", "periode_floraison": "Mai-Juin", "potentiel_mellifere": "faible", "fleurit_pendant_periode": False},
-                    {"espece": "Lierre", "type": "nectar", "abondance": "moyenne", "periode_floraison": "Sep-Nov", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                ]
-            else:  # hiver
-                flore_detail = [
-                    {"espece": "Romarin (floraison hivernale)", "type": "nectar+pollen", "abondance": "moyenne", "periode_floraison": "Dec-Fév", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                    {"espece": "Eucalyptus (variétés hivernales)", "type": "nectar", "abondance": "moyenne", "periode_floraison": "Nov-Jan", "potentiel_mellifere": "moyen", "fleurit_pendant_periode": True},
-                ]
-            return {
-                "resume_zone": "Zone méditerranéenne naturelle avec garrigue et forêt claire.",
-                "potentiel_miel": "bon",
-                "periode_optimale_depart": "Mars",
-                "periode_optimale_retour": "Juin",
-                "duree_sejour_jours": 90,
-                "flore_dominante": "Romarin, Thym",
-                "flore_detaillee": flore_detail,
-                "plantes_en_fleur_periode": [f["espece"] for f in flore_detail if f.get("fleurit_pendant_periode")],
-                "meteo_moyenne": {
-                    "temp_printemps_c": "12-22", "temp_ete_c": "20-35", "temp_automne_c": "15-28",
-                    "pluie_annuelle_mm": 500, "ensoleillement_heures": 3000, "vent_dominant": "Nord-Ouest"
-                },
-                "meteo_pendant_periode": meteo_periode,
-                "risques": ["Sécheresse", "Incendies", "Frelons"],
-                "recommandations": ["Placer près d'un point d'eau", "Surveiller la floraison"],
-                "ressources_eau": "Oueds temporaires",
-                "acces_ruches": "Chemins ruraux",
-                "concurrence_apicole": "Modérée"
-            }
+        # Fallback local
+        return {
+            "resume_zone": description_zone or "Zone méditerranéenne",
+            "potentiel_miel": "bon",
+            "periode_optimale_depart": "Mars-Avril",
+            "periode_optimale_retour": "Juin",
+            "duree_sejour_jours": 90,
+            "flore_dominante": "Romarin, thym, jujubier",
+            "flore_detaillee": [
+                {"espece": "Romarin (Rosmarinus officinalis)", "type": "nectar+pollen",
+                 "abondance": "abondante", "periode_floraison": "Fév-Mai",
+                 "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
+                {"espece": "Thym (Thymus vulgaris)", "type": "nectar+pollen",
+                 "abondance": "abondante", "periode_floraison": "Avr-Juin",
+                 "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
+                {"espece": "Jujubier (Ziziphus lotus)", "type": "nectar",
+                 "abondance": "moyenne", "periode_floraison": "Avr-Juin",
+                 "potentiel_mellifere": "élevé", "fleurit_pendant_periode": True},
+            ],
+            "plantes_en_fleur_periode": ["Romarin", "Thym", "Jujubier"],
+            "meteo_moyenne": {"temp_printemps_c": "15-25", "temp_ete_c": "22-35",
+                              "temp_automne_c": "15-28", "pluie_annuelle_mm": 400,
+                              "ensoleillement_heures": 2800, "vent_dominant": "NO modéré"},
+            "meteo_pendant_periode": {"temperature_moyenne_c": "15-22",
+                                       "precipitations_mm": 60, "risque_gel": "non",
+                                       "risque_secheresse": "non"},
+            "risques": ["Sécheresse estivale", "Vents chauds", "Pesticides"],
+            "recommandations": ["Installer mi-mars", "Récolter fin juin",
+                                 "Prévoir eau à proximité"],
+            "ressources_eau": "Points d'eau à 2 km",
+            "acces_ruches": "Bon accès routier",
+            "concurrence_apicole": "Modérée",
+        }
     return result
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# SIDEBAR (mise à jour avec nouvelles pages)
+# VOCATION & ENVIRONNEMENT
 # ════════════════════════════════════════════════════════════════════════════
-def sidebar():
-    with st.sidebar:
-        st.markdown("""
-        <div style='padding:8px 0 16px;border-bottom:1px solid #3d2a0e;margin-bottom:12px'>
-            <div style='font-size:1.6rem;margin-bottom:4px'>🐝</div>
-            <div style='font-family:Playfair Display,serif;color:#F5A623;font-size:1.1rem;font-weight:600'>ApiTrack Pro</div>
-            <div style='font-size:.65rem;color:#8899BB;text-transform:uppercase;letter-spacing:.1em'>Gestion Apicole</div>
-        </div>
-        """, unsafe_allow_html=True)
+ENVIRONNEMENTS = [
+    "Forêt de chênes-lièges", "Maquis méditerranéen", "Verger d'agrumes",
+    "Zone de jujubiers", "Garrigue (thym, romarin, lavande)", "Lavandais",
+    "Montagne / altitude", "Plaine agricole (tournesol, colza)",
+    "Bord de rivière / ripisylve", "Forêt d'eucalyptus",
+    "Zone urbaine / périurbaine", "Steppe / semi-aride", "Autre",
+]
+CLIMATS = ["Méditerranéen", "Saharien / aride", "Semi-aride", "Montagnard", "Humide / côtier"]
+SAISONS_PIC = ["Printemps", "Printemps + Été", "Été", "Été + Automne", "Automne", "Toute l'année"]
+ALTITUDES = ["0-200 m", "200-500 m", "500-800 m", "800-1200 m", "> 1200 m"]
 
-        rucher_nom = get_setting("rucher_nom", "Mon Rucher")
-        st.markdown(f"<div style='font-size:.75rem;color:#6B7A99;margin-bottom:12px'>📍 {rucher_nom}</div>", unsafe_allow_html=True)
 
-        # ── Sélecteur de langue ─────────────────────────────────────────────
-        _lang_opts = ["🇫🇷 Français", "🇬🇧 English", "🇩🇿 العربية"]
-        _lang_map  = {"fr": 0, "en": 1, "ar": 2}
-        _lang_idx  = _lang_map.get(get_lang(), 0)
-        _lang_choice = st.sidebar.selectbox(
-            T("langue"), _lang_opts, index=_lang_idx, key="lang_selector"
-        )
-        _new_lang = "ar" if "العربية" in _lang_choice else ("en" if "English" in _lang_choice else "fr")
-        if _new_lang != get_lang():
-            st.session_state["langue"] = _new_lang
-            st.rerun()
+def vocation_badges(row):
+    b = []
+    if row["vocation_miel"]:     b.append("🍯")
+    if row["vocation_pollen"]:   b.append("🌼")
+    if row["vocation_gelee"]:    b.append("👑")
+    if row["vocation_propolis"]: b.append("🟤")
+    return b
 
-        pages = {
-            T("nav_dashboard"): "dashboard",
-            T("nav_ruches"): "ruches",
-            T("nav_inspections"): "inspections",
-            T("nav_assistant_vocal"): "assistant_vocal",
-            T("nav_traitements"): "traitements",
-            T("nav_productions"): "productions",
-            T("nav_morpho"): "morpho",
-            T("nav_carto"): "carto",
-            T("nav_scanner_cadre"): "scanner_cadre",
-            T("nav_transhumance"): "transhumance",
-            T("nav_pedigree"): "pedigree",
-            T("nav_elevage_reines"): "elevage_reines",
-            T("nav_cellules_royales"): "cellules_royales",
-            T("nav_meteo"): "meteo",
-            T("nav_genetique"): "genetique",
-            T("nav_flore"): "flore",
-            T("nav_alertes"): "alertes",
-            T("nav_journal"): "journal",
-            T("nav_admin"): "admin",
-        }
 
-        # ── Niveau utilisateur ───────────────────────────────────────────────
-        _niv_opts = [T("niveau_debutant"), T("niveau_intermediaire"), T("niveau_expert")]
-        _niv_idx_map = {"debutant": 0, "intermediaire": 1, "expert": 2}
-        _cur_niv = st.session_state.get("niveau_user", "intermediaire")
-        _niv_idx = _niv_idx_map.get(_cur_niv, 1)
-        _niv_choice = st.sidebar.selectbox(
-            T("niveau_label"), _niv_opts, index=_niv_idx, key="niveau_selector"
-        )
-        if T("niveau_debutant") in _niv_choice:
-            st.session_state["niveau_user"] = "debutant"
-        elif T("niveau_expert") in _niv_choice:
-            st.session_state["niveau_user"] = "expert"
+def afficher_badges_vocation(row, compact=False):
+    badges = vocation_badges(row)
+    if not badges:
+        if not compact:
+            st.caption(T("vocation_non_definie"))
+        return
+    if compact:
+        st.markdown(" ".join(
+            f"<span style='background:#1E2535;border:1px solid #C8820A;color:#FFD07A;"
+            f"padding:2px 8px;border-radius:12px;font-size:.7rem'>{b}</span>"
+            for b in badges), unsafe_allow_html=True)
+    else:
+        cols = st.columns(len(badges))
+        labels = {"🍯": T("vocation_miel"), "🌼": T("vocation_pollen"),
+                  "👑": T("vocation_gelee"), "🟤": T("vocation_propolis")}
+        for i, b in enumerate(badges):
+            cols[i].success(labels[b])
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# QR CODES
+# ════════════════════════════════════════════════════════════════════════════
+QR_PREFIX = "APITRACK:RUCHE:"
+
+
+def qr_data_for_ruche(ruche_id):
+    return f"{QR_PREFIX}{ruche_id}"
+
+
+def generer_qr_png(ruche_id):
+    if not QR_OK:
+        st.error(T("qr_install_hint"))
+        return None
+    qr = qrcode.QRCode(version=2, error_correction=qrcode.constants.ERROR_CORRECT_M,
+                        box_size=10, border=2)
+    qr.add_data(qr_data_for_ruche(ruche_id))
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0F1117", back_color="white")
+    buf = _BytesIO_QR()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def parser_qr(text):
+    text = (text or "").strip()
+    if text.startswith(QR_PREFIX):
+        try:
+            return int(text[len(QR_PREFIX):])
+        except ValueError:
+            return None
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def scanner_qr_depuis_image(image_bytes):
+    if QR_SCAN_OK:
+        try:
+            img = PILImage.open(_BytesIO_QRSCAN(image_bytes))
+            return [d.data.decode("utf-8", errors="ignore") for d in qr_decode(img)]
+        except Exception:
+            pass
+    if CV2_OK:
+        try:
+            np_arr = np.frombuffer(image_bytes, np.uint8)
+            img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+            if img is not None:
+                detector = cv2.QRCodeDetector()
+                data, _, _ = detector.detectAndDecode(img)
+                return [data] if data else []
+        except Exception:
+            pass
+    return []
+
+
+def afficher_fiche_ruche(ruche_id):
+    conn = get_db()
+    ruche = conn.execute("SELECT * FROM ruches WHERE id=?", (ruche_id,)).fetchone()
+    if not ruche:
+        st.error(T("qr_introuvable").format(id=ruche_id))
+        conn.close()
+        return
+    st.markdown(f"### 🐝 {ruche['nom']}")
+    c1, c2, c3 = st.columns(3)
+    c1.metric(T("race"), ruche["race"] or "—")
+    c2.metric(T("date_install"), ruche["date_installation"] or "—")
+    c3.metric("Statut", ruche["statut"] or "—")
+    st.markdown(f"**📍 {T('localisation_label')} :** {ruche['localisation'] or '—'}")
+    st.markdown("#### " + T("vocation_titre"))
+    afficher_badges_vocation(ruche)
+    has_env = any([ruche["environnement_optimal"], ruche["climat_optimal"],
+                   ruche["altitude_optimale_m"], ruche["saison_pic"], ruche["flore_associee"]])
+    if has_env:
+        st.markdown("#### " + T("env_titre"))
+        st.markdown(f"""
+        <div style='background:#161B27;border:1px solid #2E3A52;border-radius:10px;
+                    padding:14px 18px;line-height:1.9;font-size:.9rem'>
+            <b>{T('env_paysage')} :</b> {ruche['environnement_optimal'] or '—'}<br>
+            <b>{T('env_climat')} :</b> {ruche['climat_optimal'] or '—'}<br>
+            <b>{T('env_altitude')} :</b> {ruche['altitude_optimale_m'] or '—'}<br>
+            <b>{T('env_saison_pic')} :</b> {ruche['saison_pic'] or '—'}<br>
+            <b>{T('env_flore')} :</b> {ruche['flore_associee'] or '—'}
+        </div>""", unsafe_allow_html=True)
+    if ruche["notes"]:
+        st.info(ruche["notes"])
+    insp = conn.execute(
+        "SELECT date_inspection, poids_kg, nb_cadres, varroa_pct, comportement "
+        "FROM inspections WHERE ruche_id=? ORDER BY date_inspection DESC LIMIT 5",
+        (ruche_id,)).fetchall()
+    recoltes = conn.execute(
+        "SELECT date_recolte, type_produit, quantite_kg, qualite "
+        "FROM recoltes WHERE ruche_id=? ORDER BY date_recolte DESC LIMIT 5",
+        (ruche_id,)).fetchall()
+    questionnaires = conn.execute(
+        "SELECT type_q, fiche_n, num_ruche, q1_cire, q2_resistance, q4_varroa_niveau, "
+        "q8_hygienique, q10_agressivite, date_creation "
+        "FROM questionnaires WHERE ruche_id=? ORDER BY date_creation DESC",
+        (ruche_id,)).fetchall()
+    conn.close()
+    st.markdown("#### 🔍 Inspections")
+    st.dataframe(pd.DataFrame([dict(x) for x in insp]) if insp
+                 else pd.DataFrame({"Info": ["—"]}), use_container_width=True)
+    st.markdown("#### 🍯 Récoltes")
+    st.dataframe(pd.DataFrame([dict(x) for x in recoltes]) if recoltes
+                 else pd.DataFrame({"Info": ["—"]}), use_container_width=True)
+    st.markdown("#### 📋 " + T("nav_questionnaire"))
+    if questionnaires:
+        st.dataframe(pd.DataFrame([dict(x) for x in questionnaires]), use_container_width=True)
+    else:
+        st.caption(T("q_no_data"))
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# QUESTIONNAIRE APICULTEUR
+# ════════════════════════════════════════════════════════════════════════════
+def page_questionnaire():
+    st.markdown(T("q_title"))
+    st.caption(T("q_subtitle"))
+    tab_new, tab_list, tab_stats = st.tabs([T("q_tab_new"), T("q_tab_list"), T("q_tab_stats")])
+    with tab_new:
+        _questionnaire_form()
+    with tab_list:
+        _questionnaire_list()
+    with tab_stats:
+        _questionnaire_stats()
+
+
+def _questionnaire_form():
+    type_labels = {"miel": T("q_type_miel"), "pollen": T("q_type_pollen"), "gelee": T("q_type_gelee")}
+    type_q = st.radio(T("q_type_label"), list(type_labels.keys()),
+                      format_func=lambda k: type_labels[k], horizontal=True, key="q_type_radio")
+    p3_map = {
+        "miel":   (T("q_q1_miel"),   T("q_q1_faible_miel"),   T("q_q1_moyen_miel"),   T("q_q1_fort_miel")),
+        "pollen": (T("q_q1_pollen"), T("q_q1_faible_pollen"), T("q_q1_moyen_pollen"), T("q_q1_fort_pollen")),
+        "gelee":  (T("q_q1_gelee"),  T("q_q1_faible_gelee"),  T("q_q1_moyen_gelee"),  T("q_q1_fort_gelee")),
+    }
+    p3_label, p3_f, p3_m, p3_g = p3_map[type_q]
+    cire_fmt = lambda k: {"faible": T("q_q1_faible_cire"), "moyen": T("q_q1_moyen_cire"),
+                           "fort": T("q_q1_fort_cire")}[k]
+    prop_fmt = lambda k: {"faible": T("q_q1_faible_propolis"), "moyen": T("q_q1_moyen_propolis"),
+                           "fort": T("q_q1_fort_propolis")}[k]
+    p3_fmt = lambda k: {"faible": p3_f, "moyen": p3_m, "fort": p3_g}[k]
+    q2_fmt = lambda k: T(f"q_q2_{k}")
+    q2p_fmt = lambda k: T(f"q_q2_pertes_{k}")
+    q3_fmt = lambda k: T(f"q_q3_{k}")
+    niv_fmt = lambda k: T(f"q_q4_{k}")
+    q8_fmt = lambda k: T(f"q_q8_{k}")
+    q9nb_fmt = lambda k: T(f"q_q9_nb_{k}")
+    q10_fmt = lambda k: T(f"q_q10_{k}")
+
+    with st.form("form_questionnaire"):
+        c1, c2 = st.columns(2)
+        fiche_n = c1.text_input(T("q_fiche_n") + " *", key="qf_fiche")
+        num_ruche = c2.text_input(T("q_num_ruche") + " *", key="qf_ruche")
+        conn = get_db()
+        ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
+        conn.close()
+        ruche_ids = [None] + [r["id"] for r in ruches]
+        ruche_names = [T("q_none")] + [f"{r['nom']} (#{r['id']})" for r in ruches]
+        idx = st.selectbox(T("q_lier_ruche"), range(len(ruche_ids)),
+                           format_func=lambda i: ruche_names[i], key="qf_ruche_id")
+        ruche_id = ruche_ids[idx]
+        st.divider()
+        st.markdown(T("q_q1_title"))
+        c1, c2, c3 = st.columns(3)
+        q1_cire = c1.radio(T("q_q1_cire"), ["faible","moyen","fort"], format_func=cire_fmt, key="q1_cire")
+        q1_cire_kg = c1.number_input(T("q_q1_qte_cire"), min_value=0.0, step=0.1, key="q1_cire_kg")
+        q1_prop = c2.radio(T("q_q1_propolis"), ["faible","moyen","fort"], format_func=prop_fmt, key="q1_prop")
+        q1_prop_g = c2.number_input(T("q_q1_qte_propolis"), min_value=0.0, step=10.0, key="q1_prop_g")
+        q1_p3 = c3.radio(p3_label, ["faible","moyen","fort"], format_func=p3_fmt, key="q1_p3")
+        q1_p3_kg = c3.number_input(T("q_q1_qte_produit3").format(produit=p3_label),
+                                    min_value=0.0, step=0.5, key="q1_p3_kg")
+        st.divider()
+        st.markdown(T("q_q2_title"))
+        c1, c2 = st.columns(2)
+        q2_res = c1.radio("Q2", ["faible","moyenne","forte"], format_func=q2_fmt, horizontal=True, key="q2_res")
+        q2_pertes = c2.radio(T("q_q2_pertes_title"), ["lt10","10_30","gt30"],
+                              format_func=q2p_fmt, horizontal=True, key="q2_pertes")
+        st.divider()
+        st.markdown(T("q_q3_title"))
+        q3_corr = st.radio("Q3", ["oui","non","aucune","ne_sait_pas"],
+                            format_func=q3_fmt, horizontal=True, key="q3_corr")
+        q3_cire = q3_prop = q3_p3 = 0
+        if q3_corr == "oui":
+            st.caption(T("q_q3_si_oui"))
+            c1, c2, c3 = st.columns(3)
+            q3_cire = 1 if c1.checkbox(T("q_q1_cire"), key="q3_cire") else 0
+            q3_prop = 1 if c2.checkbox(T("q_q1_propolis"), key="q3_prop") else 0
+            q3_p3 = 1 if c3.checkbox(p3_label, key="q3_p3") else 0
+        st.divider()
+        st.markdown(T("q_q4_title"))
+        q4_signes = st.multiselect("Q4", ["varroas_visibles","chute_lange","ailes_deformees",
+                                           "couvain_mosaique","affaiblissement"],
+                                    format_func=lambda k: T(f"q_q4_{k}"), key="q4_signes")
+        q4_niv = st.radio(T("q_q4_niveau_title"), ["absent","faible","moyen","fort"],
+                            format_func=niv_fmt, horizontal=True, key="q4_niv")
+        st.divider()
+        st.markdown(T("q_q5_title"))
+        q5_signes = st.multiselect("Q5", ["mosaique","opercules","larve_filante",
+                                           "larves_jaunes","odeur","ecailles"],
+                                    format_func=lambda k: T(f"q_q5_{k}"), key="q5_signes")
+        q5_niv = st.radio("Q5", ["absent","faible","moyen","fort"],
+                            format_func=niv_fmt, horizontal=True, key="q5_niv")
+        st.divider()
+        st.markdown(T("q_q6_title"))
+        q6_signes = st.multiselect("Q6", ["momies_blanches","momies_grises",
+                                           "momies_plateau","printemps"],
+                                    format_func=lambda k: T(f"q_q6_{k}"), key="q6_signes")
+        q6_niv = st.radio("Q6", ["absent","faible","moyen","fort"],
+                            format_func=niv_fmt, horizontal=True, key="q6_niv")
+        st.divider()
+        st.markdown(T("q_q7_title"))
+        q7_signes = st.multiselect("Q7", ["larves_deformees","larves_sac","nymphes_mortes",
+                                           "cellules_vides","abeilles_malformees"],
+                                    format_func=lambda k: T(f"q_q7_{k}"), key="q7_signes")
+        q7_niv = st.radio("Q7", ["absent","faible","moyen","fort"],
+                            format_func=niv_fmt, horizontal=True, key="q7_niv")
+        st.divider()
+        st.markdown(T("q_q8_title"))
+        q8 = st.radio("Q8", ["faible","moyen","fort"], format_func=q8_fmt,
+                       horizontal=True, key="q8")
+        st.divider()
+        st.markdown(T("q_q9_title"))
+        q9_trait = st.multiselect("Q9", ["aucun","chimiques","acides","thymol","autre"],
+                                    format_func=lambda k: T(f"q_q9_{k}"), key="q9_trait")
+        q9_autre = ""
+        if "autre" in q9_trait:
+            q9_autre = st.text_input(T("q_q9_autre_label"), key="q9_autre")
+        q9_nb = st.radio(T("q_q9_nb_title"), ["0","1","2","3p"],
+                          format_func=q9nb_fmt, horizontal=True, key="q9_nb")
+        st.divider()
+        st.markdown(T("q_q10_title"))
+        q10 = st.radio("Q10", ["douce","moyenne","agressive"],
+                        format_func=q10_fmt, horizontal=True, key="q10")
+        observations = st.text_area(T("q_observations"), key="q_obs")
+        submitted = st.form_submit_button(T("q_btn_save"), use_container_width=True)
+
+    if submitted:
+        if not fiche_n or not num_ruche:
+            st.error(T("q_required_fiche"))
+            return
+        conn = get_db()
+        conn.execute("""INSERT INTO questionnaires (
+            type_q, ruche_id, fiche_n, num_ruche,
+            q1_cire, q1_cire_kg, q1_propolis, q1_propolis_g, q1_produit3, q1_produit3_kg,
+            q2_resistance, q2_pertes, q3_correlation, q3_cire, q3_propolis, q3_produit3,
+            q4_varroa_signes, q4_varroa_niveau, q5_loque_signes, q5_loque_niveau,
+            q6_momies_signes, q6_momies_niveau, q7_couvain_signes, q7_couvain_niveau,
+            q8_hygienique, q9_traitements, q9_autre, q9_nb_traitements,
+            q10_agressivite, observations
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+            type_q, ruche_id, fiche_n, num_ruche,
+            q1_cire, q1_cire_kg, q1_prop, q1_prop_g, q1_p3, q1_p3_kg,
+            q2_res, q2_pertes, q3_corr, q3_cire, q3_prop, q3_p3,
+            json.dumps(q4_signes), q4_niv, json.dumps(q5_signes), q5_niv,
+            json.dumps(q6_signes), q6_niv, json.dumps(q7_signes), q7_niv,
+            q8, json.dumps(q9_trait), q9_autre, q9_nb, q10, observations,
+        ))
+        conn.commit()
+        conn.close()
+        log_action("Questionnaire enregistré", f"{type_q} — fiche {fiche_n} / ruche {num_ruche}")
+        st.success(T("q_saved_ok").format(fiche=fiche_n, ruche=num_ruche))
+        st.rerun()
+
+
+def _questionnaire_list():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM questionnaires ORDER BY date_creation DESC").fetchall()
+    conn.close()
+    if not rows:
+        st.info(T("q_no_data"))
+        return
+    df = pd.DataFrame([dict(r) for r in rows])
+    df_disp = pd.DataFrame({
+        "ID": df["id"],
+        T("q_list_fiche"): df["fiche_n"],
+        T("q_list_ruche"): df["num_ruche"],
+        T("q_list_type"): df["type_q"],
+        T("q_list_date"): df["date_creation"],
+        T("q_list_q1_cire"): df["q1_cire"],
+        T("q_list_q2"): df["q2_resistance"],
+        T("q_list_q4"): df["q4_varroa_niveau"],
+        T("q_list_q10"): df["q10_agressivite"],
+    })
+    st.dataframe(df_disp, use_container_width=True, hide_index=True)
+    st.download_button(T("q_export_csv"), df.to_csv(index=False).encode("utf-8-sig"),
+                        file_name="questionnaires_apitrack.csv", mime="text/csv")
+    st.divider()
+    id_sel = st.selectbox("ID", df["id"].tolist(),
+        format_func=lambda i: f"#{i} — fiche {df[df['id']==i]['fiche_n'].iloc[0]} / ruche {df[df['id']==i]['num_ruche'].iloc[0]}",
+        key="q_del_sel")
+    if st.button(T("q_delete"), key="q_del_btn"):
+        conn = get_db()
+        conn.execute("DELETE FROM questionnaires WHERE id=?", (id_sel,))
+        conn.commit()
+        conn.close()
+        log_action("Questionnaire supprimé", f"ID {id_sel}")
+        st.rerun()
+
+
+def _questionnaire_stats():
+    conn = get_db()
+    df = pd.read_sql_query("SELECT * FROM questionnaires", conn)
+    conn.close()
+    if df.empty:
+        st.info(T("q_no_data"))
+        return
+    st.markdown(T("q_stats_title"))
+    c1, c2, c3 = st.columns(3)
+    c1.metric(T("q_stats_total"), len(df))
+    c2.metric("Miel", int((df["type_q"] == "miel").sum()))
+    c3.metric("Pollen + Gelée", int(((df["type_q"] == "pollen") | (df["type_q"] == "gelee")).sum()))
+    st.plotly_chart(px.pie(df, names="type_q", title=T("q_stats_by_type"),
+                            color_discrete_sequence=["#F5A623","#FBD147","#34D399"]),
+                     use_container_width=True)
+    for col, key, color in [
+        ("q1_cire", "q_stats_production", "#F5A623"),
+        ("q2_resistance", "q_stats_resistance", "#60A5FA"),
+        ("q4_varroa_niveau", "q_stats_varroa", "#F87171"),
+    ]:
+        vc = df[col].value_counts().reset_index()
+        vc.columns = ["Niveau", "Nb"]
+        if not vc.empty:
+            st.plotly_chart(px.bar(vc, x="Niveau", y="Nb", title=T(key),
+                                    color_discrete_sequence=[color]),
+                             use_container_width=True)
+
+
+def page_scanner_qr():
+    st.markdown(T("qr_titre"))
+    st.caption(T("qr_sous_titre"))
+    mode = st.radio("Mode", [T("qr_camera"), T("qr_importer")],
+                     horizontal=True, label_visibility="collapsed")
+    image_bytes = None
+    if mode == T("qr_camera"):
+        shot = st.camera_input(T("qr_take_photo"))
+        if shot:
+            image_bytes = shot.getvalue()
+    else:
+        up = st.file_uploader(T("qr_upload"), type=["png", "jpg", "jpeg"])
+        if up:
+            image_bytes = up.getvalue()
+    if not image_bytes:
+        return
+    codes = scanner_qr_depuis_image(image_bytes)
+    if not codes:
+        st.warning(T("qr_no_detect"))
+        return
+    for code in codes:
+        rid = parser_qr(code)
+        st.success(T("qr_detected").format(code=code))
+        if rid:
+            st.divider()
+            afficher_fiche_ruche(rid)
         else:
-            st.session_state["niveau_user"] = "intermediaire"
-
-        if "page" not in st.session_state:
-            st.session_state.page = "dashboard"
-
-        for label, key in pages.items():
-            if st.sidebar.button(label, key=f"nav_{key}", use_container_width=True):
-                st.session_state.page = key
-                st.rerun()
-
-        st.sidebar.markdown("<hr style='border-color:#2E3A52;margin:12px 0'>", unsafe_allow_html=True)
-        st.sidebar.markdown(f"<div style='font-size:.75rem;color:#6B7A99'>👤 {st.session_state.get('username','admin')}</div>", unsafe_allow_html=True)
-        if st.sidebar.button(T("logout"), use_container_width=True):
-            log_action("Déconnexion", f"Utilisateur {st.session_state.get('username')} déconnecté")
-            st.session_state.logged_in = False
-            st.rerun()
-
+            st.error(T("qr_not_recognized"))
 
 # ════════════════════════════════════════════════════════════════════════════
-# PAGE : DASHBOARD (inchangée)
+# PAGES
 # ════════════════════════════════════════════════════════════════════════════
 def page_dashboard():
     st.markdown(T("dashboard_title"))
-    rucher = get_setting("rucher_nom", "Mon Rucher")
-    localisation = get_setting("localisation", "")
-    st.markdown(f"<p style='color:#A8B4CC;margin-top:-10px'>Saison printanière 2025 · {rucher} · {localisation}</p>", unsafe_allow_html=True)
-
     conn = get_db()
-    nb_ruches = conn.execute("SELECT COUNT(*) FROM ruches WHERE statut='actif'").fetchone()[0]
+    n_ruches = conn.execute("SELECT COUNT(*) FROM ruches WHERE statut='actif'").fetchone()[0]
     total_miel = conn.execute("SELECT COALESCE(SUM(quantite_kg),0) FROM recoltes WHERE type_produit='miel'").fetchone()[0]
-    nb_insp = conn.execute("SELECT COUNT(*) FROM inspections WHERE date_inspection >= date('now','-30 days')").fetchone()[0]
-    critiques = conn.execute("SELECT COUNT(*) FROM inspections WHERE varroa_pct >= 3.0 AND date_inspection >= date('now','-7 days')").fetchone()[0]
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric(T("metric_ruches"), nb_ruches, "+3 ce mois")
-    col2.metric(T("metric_miel"), f"{total_miel:.0f}", "+18% vs 2024")
-    col3.metric(T("metric_insp"), nb_insp, "Cadence correcte")
-    col4.metric(T("metric_varroa"), critiques, "Intervention requise" if critiques else "RAS", delta_color="inverse")
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    col_a, col_b = st.columns(2)
-
-    with col_a:
-        st.markdown(T("chart_prod"))
-        df_prod = pd.read_sql("""
-            SELECT strftime('%Y-%m', date_recolte) as mois,
-                   type_produit,
-                   SUM(quantite_kg) as total
-            FROM recoltes
-            GROUP BY mois, type_produit
-            ORDER BY mois
-        """, conn)
-        if not df_prod.empty:
-            fig = px.bar(df_prod, x="mois", y="total", color="type_produit",
-                         color_discrete_map={"miel":"#C8820A","pollen":"#F5C842","gelée royale":"#8B7355"},
-                         template="plotly_white")
-            fig.update_layout(height=280, margin=dict(t=10,b=10,l=0,r=0),
-                              paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                              legend_title_text="", showlegend=True)
-            st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("Aucune donnée de production.")
-
-    with col_b:
-        st.markdown(T("chart_etat"))
-        df_ruches = pd.read_sql("""
-            SELECT r.nom, r.race,
-                   COALESCE(i.varroa_pct, 0) as varroa,
-                   COALESCE(i.nb_cadres, 0) as cadres,
-                   COALESCE(i.poids_kg, 0) as poids
-            FROM ruches r
-            LEFT JOIN inspections i ON i.ruche_id = r.id
-            AND i.date_inspection = (SELECT MAX(ii.date_inspection) FROM inspections ii WHERE ii.ruche_id = r.id)
-            WHERE r.statut='actif'
-            ORDER BY varroa DESC
-            LIMIT 6
-        """, conn)
-        if not df_ruches.empty:
-            df_ruches["Statut"] = df_ruches["varroa"].apply(status_badge)
-            df_ruches.columns = ["Ruche","Race","Varroa%","Cadres","Poids(kg)","Statut"]
-            st.dataframe(df_ruches, use_container_width=True, hide_index=True)
-
-    st.markdown(T("alertes_actives"))
-    df_alertes = pd.read_sql("""
-        SELECT r.nom, i.varroa_pct, i.date_inspection, i.notes
-        FROM inspections i
-        JOIN ruches r ON r.id = i.ruche_id
-        WHERE i.varroa_pct >= 2.0
-        AND i.date_inspection >= date('now','-7 days')
-        ORDER BY i.varroa_pct DESC
-    """, conn)
+    n_insp = conn.execute("SELECT COUNT(*) FROM inspections WHERE date_inspection >= date('now','-30 days')").fetchone()[0]
+    n_varroa = conn.execute("SELECT COUNT(DISTINCT ruche_id) FROM inspections WHERE varroa_pct>=3.0").fetchone()[0]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(T("metric_ruches"), n_ruches)
+    c2.metric(T("metric_miel"), f"{total_miel:.1f}")
+    c3.metric(T("metric_insp"), n_insp)
+    c4.metric(T("metric_varroa"), n_varroa)
+    df_prod = pd.read_sql_query(
+        "SELECT strftime('%Y-%m', date_recolte) AS mois, SUM(quantite_kg) AS kg "
+        "FROM recoltes WHERE type_produit='miel' GROUP BY mois ORDER BY mois", conn)
+    if not df_prod.empty:
+        st.plotly_chart(px.bar(df_prod, x="mois", y="kg", title=T("chart_prod"),
+                                color_discrete_sequence=["#F5A623"]), use_container_width=True)
+    df_etat = pd.read_sql_query(
+        "SELECT r.nom, i.varroa_pct FROM ruches r "
+        "LEFT JOIN inspections i ON i.ruche_id=r.id "
+        "WHERE i.id = (SELECT MAX(id) FROM inspections WHERE ruche_id=r.id)", conn)
+    if not df_etat.empty:
+        df_etat["statut"] = df_etat["varroa_pct"].apply(status_badge)
+        st.plotly_chart(px.bar(df_etat, x="nom", y="varroa_pct", color="statut",
+                                title=T("chart_etat")), use_container_width=True)
     conn.close()
-
-    if not df_alertes.empty:
-        for _, row in df_alertes.iterrows():
-            lvl = "🔴" if row["varroa_pct"] >= 3.0 else "🟡"
-            seuil = "CRITIQUE (>3%)" if row["varroa_pct"] >= 3.0 else "ATTENTION (>2%)"
-            st.warning(f"{lvl} **{row['nom']}** — Varroa **{row['varroa_pct']}%** — {seuil} · {row['date_inspection']}")
+    st.markdown(T("alertes_actives"))
+    conn = get_db()
+    al = conn.execute(
+        "SELECT r.nom, i.varroa_pct FROM ruches r JOIN inspections i ON i.ruche_id=r.id "
+        "WHERE i.varroa_pct >= 3.0 AND i.id = (SELECT MAX(id) FROM inspections WHERE ruche_id=r.id)"
+    ).fetchall()
+    conn.close()
+    if al:
+        for a in al:
+            st.error(f"🔴 {a['nom']} — Varroa {a['varroa_pct']:.1f}%")
     else:
         st.success(T("no_alert"))
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : GESTION DES RUCHES (avec messages multilingues)
-# ════════════════════════════════════════════════════════════════════════════
 def page_ruches():
     st.markdown(T("ruches_title"))
-
-    conn = get_db()
-    df = pd.read_sql("""
-        SELECT r.id, r.nom, r.race, r.date_installation, r.localisation, r.statut,
-               COALESCE(i.varroa_pct, '-') as derniere_varroa,
-               COALESCE(i.nb_cadres, '-') as cadres,
-               COALESCE(i.poids_kg, '-') as poids_kg,
-               i.date_inspection as derniere_inspection
-        FROM ruches r
-        LEFT JOIN inspections i ON i.ruche_id = r.id
-        AND i.date_inspection = (SELECT MAX(ii.date_inspection) FROM inspections ii WHERE ii.ruche_id = r.id)
-        ORDER BY r.id
-    """, conn)
-
-    tab1, tab2 = st.tabs([T("tab_liste"), T("tab_ajouter")])
-
-    with tab1:
+    tab_list, tab_add = st.tabs([T("tab_liste"), T("tab_ajouter")])
+    with tab_list:
+        conn = get_db()
+        rows = conn.execute("SELECT * FROM ruches ORDER BY nom").fetchall()
+        conn.close()
+        df = pd.DataFrame([dict(r) for r in rows])
         if not df.empty:
-            st.dataframe(df, use_container_width=True, hide_index=True)
-            csv = df.to_csv(index=False).encode("utf-8")
-            st.download_button(T("export_csv"), csv, "ruches.csv", "text/csv")
-
-        st.markdown(T("supprimer_ruche"))
-        ruche_ids = conn.execute("SELECT id, nom FROM ruches").fetchall()
-        if ruche_ids:
-            options = {f"R{r[0]:02d} — {r[1]}": r[0] for r in ruche_ids}
-            selected = st.selectbox(T("choisir_ruche"), options.keys())
-            if st.button(T("btn_supprimer"), type="secondary"):
-                rid = options[selected]
-                conn.execute("DELETE FROM ruches WHERE id=?", (rid,))
+            st.dataframe(df[["id","nom","race","date_installation","localisation","statut"]],
+                          use_container_width=True, hide_index=True)
+            st.download_button(T("export_csv"), df.to_csv(index=False).encode("utf-8-sig"),
+                                file_name="ruches_apitrack.csv", mime="text/csv")
+            st.divider()
+            st.markdown("#### 📱 " + T("qr_generer"))
+            for r in rows:
+                badges_str = " ".join(vocation_badges(r)) or "—"
+                with st.expander(f"{badges_str} QR — {r['nom']} (#{r['id']})"):
+                    qr_bytes = generer_qr_png(r["id"])
+                    if qr_bytes:
+                        c1, c2 = st.columns([1, 2])
+                        with c1:
+                            st.image(qr_bytes, width=180)
+                        with c2:
+                            st.caption(f"ID : `{r['id']}`")
+                            st.download_button(
+                                T("qr_download"), data=qr_bytes,
+                                file_name=f"QR_ruche_{r['id']}_{r['nom'].replace(' ','_')}.png",
+                                mime="image/png", key=f"dl_qr_{r['id']}")
+            st.divider()
+            st.markdown(T("env_editer_titre"))
+            for r in rows:
+                badges_str = " ".join(vocation_badges(r)) or "—"
+                with st.expander(f"✏️ {r['nom']} — {badges_str}"):
+                    c1, c2, c3, c4 = st.columns(4)
+                    m = c1.checkbox(T("vocation_miel"), value=bool(r["vocation_miel"]), key=f"m_{r['id']}")
+                    p = c2.checkbox(T("vocation_pollen"), value=bool(r["vocation_pollen"]), key=f"p_{r['id']}")
+                    g = c3.checkbox(T("vocation_gelee"), value=bool(r["vocation_gelee"]), key=f"g_{r['id']}")
+                    pr = c4.checkbox(T("vocation_propolis"), value=bool(r["vocation_propolis"]), key=f"pr_{r['id']}")
+                    c1, c2 = st.columns(2)
+                    env_idx = ENVIRONNEMENTS.index(r["environnement_optimal"]) if r["environnement_optimal"] in ENVIRONNEMENTS else 0
+                    env = c1.selectbox(T("env_choice_paysage"), ENVIRONNEMENTS, index=env_idx, key=f"env_{r['id']}")
+                    cl_idx = CLIMATS.index(r["climat_optimal"]) if r["climat_optimal"] in CLIMATS else 0
+                    cl = c2.selectbox(T("env_choice_climat"), CLIMATS, index=cl_idx, key=f"cl_{r['id']}")
+                    c1, c2 = st.columns(2)
+                    alt_idx = ALTITUDES.index(r["altitude_optimale_m"]) if r["altitude_optimale_m"] in ALTITUDES else 0
+                    alt = c1.selectbox(T("env_choice_altitude"), ALTITUDES, index=alt_idx, key=f"alt_{r['id']}")
+                    sai_idx = SAISONS_PIC.index(r["saison_pic"]) if r["saison_pic"] in SAISONS_PIC else 0
+                    sai = c2.selectbox(T("env_choice_saison"), SAISONS_PIC, index=sai_idx, key=f"sai_{r['id']}")
+                    flore = st.text_input(T("env_choice_flore"), value=r["flore_associee"] or "", key=f"fl_{r['id']}")
+                    if st.button(T("env_save"), key=f"save_{r['id']}"):
+                        conn = get_db()
+                        conn.execute("""UPDATE ruches SET vocation_miel=?, vocation_pollen=?,
+                            vocation_gelee=?, vocation_propolis=?, environnement_optimal=?,
+                            flore_associee=?, saison_pic=?, climat_optimal=?, altitude_optimale_m=?
+                            WHERE id=?""", (int(m), int(p), int(g), int(pr), env, flore, sai, cl, alt, r["id"]))
+                        conn.commit()
+                        conn.close()
+                        log_action("Vocation mise à jour", r['nom'])
+                        st.success(T("env_saved"))
+                        st.rerun()
+            st.divider()
+            st.markdown(T("supprimer_ruche"))
+            del_opts = {f"{r['nom']} (#{r['id']})": r["id"] for r in rows}
+            sel = st.selectbox(T("choisir_ruche"), list(del_opts.keys()), key="del_ruche_sel")
+            if st.button(T("btn_supprimer"), key="del_ruche_btn"):
+                conn = get_db()
+                conn.execute("DELETE FROM ruches WHERE id=?", (del_opts[sel],))
                 conn.commit()
-                log_action("Suppression ruche", f"Ruche {selected} supprimée")
-                _del_ok = {"fr": f"Ruche {selected} supprimée.",
-                           "en": f"Hive {selected} deleted.",
-                           "ar": f"تم حذف الخلية {selected}."}
-                st.success(_del_ok.get(get_lang(), _del_ok["fr"]))
+                conn.close()
+                log_action("Ruche supprimée", sel)
                 st.rerun()
-
-    with tab2:
-        with st.form("add_ruche"):
-            st.markdown(T("nouvelle_ruche"))
-            col1, col2 = st.columns(2)
-            nom = col1.text_input(T("nom_ruche"))
-            race = col2.selectbox(T("race"), ["intermissa", "sahariensis", "ligustica", "carnica", "hybride"])
-            date_inst = col1.date_input(T("date_install"), datetime.date.today())
-            localisation = col2.text_input(T("localisation_label"))
-            col3, col4 = st.columns(2)
-            lat = col3.number_input("Latitude", value=34.88, format="%.4f")
-            lon = col4.number_input("Longitude", value=1.32, format="%.4f")
+    with tab_add:
+        st.markdown(T("nouvelle_ruche"))
+        with st.form("form_add_ruche", clear_on_submit=True):
+            c1, c2 = st.columns(2)
+            nom = c1.text_input(T("nom_ruche"))
+            race = c2.selectbox(T("race"), ["intermissa","sahariensis","ligustica",
+                                              "carnica","caucasica","hybride"])
+            c1, c2 = st.columns(2)
+            date_inst = c1.date_input(T("date_install"), value=datetime.date.today())
+            localisation = c2.text_input(T("localisation_label"))
             notes = st.text_area(T("notes"))
-            submitted = st.form_submit_button(T("btn_ajouter"))
+            st.markdown("#### " + T("vocation_section"))
+            v1, v2, v3, v4 = st.columns(4)
+            vm = v1.checkbox(T("vocation_miel"))
+            vp = v2.checkbox(T("vocation_pollen"))
+            vg = v3.checkbox(T("vocation_gelee"))
+            vr = v4.checkbox(T("vocation_propolis"))
+            st.markdown("#### " + T("env_section"))
+            c1, c2 = st.columns(2)
+            env = c1.selectbox(T("env_choice_paysage"), ENVIRONNEMENTS)
+            cl = c2.selectbox(T("env_choice_climat"), CLIMATS)
+            c1, c2 = st.columns(2)
+            alt = c1.selectbox(T("env_choice_altitude"), ALTITUDES)
+            sai = c2.selectbox(T("env_choice_saison"), SAISONS_PIC)
+            flore = st.text_input(T("env_choice_flore"))
+            if st.form_submit_button(T("btn_ajouter"), use_container_width=True):
+                if not nom:
+                    st.error("Nom obligatoire")
+                else:
+                    conn = get_db()
+                    conn.execute("""INSERT INTO ruches (
+                        nom, race, date_installation, localisation, statut, notes,
+                        vocation_miel, vocation_pollen, vocation_gelee, vocation_propolis,
+                        environnement_optimal, flore_associee, saison_pic,
+                        climat_optimal, altitude_optimale_m
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                        nom, race, str(date_inst), localisation, "actif", notes,
+                        int(vm), int(vp), int(vg), int(vr), env, flore, sai, cl, alt,
+                    ))
+                    conn.commit()
+                    conn.close()
+                    log_action("Ruche ajoutée", f"{nom} ({race})")
+                    st.success(f"✅ Ruche '{nom}' créée.")
+                    st.rerun()
 
-        if submitted and nom:
-            conn.execute("""
-                INSERT INTO ruches (nom, race, date_installation, localisation, latitude, longitude, notes)
-                VALUES (?,?,?,?,?,?,?)
-            """, (nom, race, str(date_inst), localisation, lat, lon, notes))
-            conn.commit()
-            log_action("Ajout ruche", f"Ruche '{nom}' ({race}) ajoutée")
-            _add_ok = {"fr": f"✅ Ruche '{nom}' ajoutée avec succès.",
-                       "en": f"✅ Hive '{nom}' added successfully.",
-                       "ar": f"✅ تمت إضافة الخلية '{nom}' بنجاح."}
-            st.success(_add_ok.get(get_lang(), _add_ok["fr"]))
-            st.rerun()
 
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : INSPECTIONS (avec alertes trilingues)
-# ════════════════════════════════════════════════════════════════════════════
 def page_inspections():
     st.markdown(T("insp_title"))
-    conn = get_db()
-
-    tab1, tab2 = st.tabs([T("tab_historique"), T("tab_nouvelle")])
-
-    with tab1:
-        df = pd.read_sql("""
-            SELECT i.id, r.nom as ruche, i.date_inspection, i.poids_kg, i.nb_cadres,
-                   i.varroa_pct, i.reine_vue, i.comportement, i.notes
-            FROM inspections i
-            JOIN ruches r ON r.id = i.ruche_id
-            ORDER BY i.date_inspection DESC
-        """, conn)
+    tab_h, tab_n = st.tabs([T("tab_historique"), T("tab_nouvelle")])
+    with tab_h:
+        conn = get_db()
+        df = pd.read_sql_query(
+            "SELECT i.id, r.nom AS ruche, i.date_inspection, i.poids_kg, i.nb_cadres, "
+            "i.varroa_pct, i.reine_vue, i.comportement, i.notes "
+            "FROM inspections i LEFT JOIN ruches r ON r.id=i.ruche_id "
+            "ORDER BY i.date_inspection DESC LIMIT 100", conn)
+        conn.close()
         if not df.empty:
-            df["reine_vue"] = df["reine_vue"].apply(lambda x: "✓" if x else "✗")
-            df["varroa_pct"] = df["varroa_pct"].apply(lambda x: f"{x}%" if x else "-")
             st.dataframe(df, use_container_width=True, hide_index=True)
-            csv = df.to_csv(index=False).encode("utf-8")
-            st.download_button(T("export_csv"), csv, "inspections.csv", "text/csv")
-
-        st.markdown(T("evolution_varroa"))
-        df_v = pd.read_sql("""
-            SELECT r.nom, i.date_inspection, i.varroa_pct
-            FROM inspections i JOIN ruches r ON r.id=i.ruche_id
-            WHERE i.varroa_pct IS NOT NULL
-            ORDER BY i.date_inspection
-        """, conn)
-        if not df_v.empty:
-            fig = px.line(df_v, x="date_inspection", y="varroa_pct", color="nom",
-                          template="plotly_white", markers=True)
-            fig.add_hline(y=2.0, line_dash="dash", line_color="orange", annotation_text="Seuil alerte (2%)")
-            fig.add_hline(y=3.0, line_dash="dash", line_color="red", annotation_text="Seuil critique (3%)")
-            fig.update_layout(height=300, margin=dict(t=10,b=10,l=0,r=0),
-                              paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
-            st.plotly_chart(fig, use_container_width=True)
-
-    with tab2:
-        ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-        opts = {r[1]: r[0] for r in ruches}
-
-        with st.form("add_inspection"):
-            col1, col2 = st.columns(2)
-            ruche_sel = col1.selectbox(T("ruche_label"), opts.keys())
-            date_insp = col2.date_input(T("date_label"), datetime.date.today())
-            col3, col4, col5 = st.columns(3)
-            poids = col3.number_input(T("poids_label"), 0.0, 80.0, 25.0, 0.1)
-            cadres = col4.number_input(T("cadres_label"), 0, 20, 10)
-            varroa = col5.number_input(T("varroa_label"), 0.0, 20.0, 1.0, 0.1)
-            col6, col7 = st.columns(2)
-            reine = col6.checkbox(T("reine_vue_label"), value=True)
-            comportement = col7.selectbox(T("comportement_label"), ["calme", "nerveuse", "agressive", "très calme"])
-            notes = st.text_area("Notes / Observations")
-            submitted = st.form_submit_button(T("btn_enregistrer"))
-
-        if submitted:
-            rid = opts[ruche_sel]
-            conn.execute("""
-                INSERT INTO inspections (ruche_id,date_inspection,poids_kg,nb_cadres,varroa_pct,reine_vue,comportement,notes)
-                VALUES (?,?,?,?,?,?,?,?)
-            """, (rid, str(date_insp), poids, cadres, varroa, int(reine), comportement, notes))
-            conn.commit()
-            log_action("Inspection enregistrée", f"Ruche {ruche_sel} — varroa {varroa}%")
-            _msg_crit = {"fr": f"⚠️ ALERTE CRITIQUE : Varroa {varroa}% sur {ruche_sel} — Traitement immédiat requis !",
-                         "en": f"⚠️ CRITICAL ALERT: Varroa {varroa}% on {ruche_sel} — Treat immediately!",
-                         "ar": f"⚠️ تنبيه حرج: فاروا {varroa}% على {ruche_sel} — العلاج الفوري مطلوب!"}
-            _msg_warn = {"fr": f"⚠️ Attention : Varroa {varroa}% sur {ruche_sel} — Surveillance renforcée.",
-                         "en": f"⚠️ Warning: Varroa {varroa}% on {ruche_sel} — Increase monitoring.",
-                         "ar": f"⚠️ تحذير: فاروا {varroa}% على {ruche_sel} — مراقبة مكثفة."}
-            _msg_ok   = {"fr": "✅ Inspection enregistrée.", "en": "✅ Inspection saved.", "ar": "✅ تم حفظ التفتيش."}
-            if varroa >= 3.0:
-                st.error(_msg_crit.get(get_lang(), _msg_crit["fr"]))
-            elif varroa >= 2.0:
-                st.warning(_msg_warn.get(get_lang(), _msg_warn["fr"]))
-            else:
-                st.success(_msg_ok.get(get_lang(), _msg_ok["fr"]))
-            st.rerun()
-
-    conn.close()
+            df_varroa = df.groupby("ruche")["varroa_pct"].mean().reset_index()
+            st.plotly_chart(px.bar(df_varroa, x="ruche", y="varroa_pct",
+                                    title=T("evolution_varroa"),
+                                    color_discrete_sequence=["#F5A623"]),
+                             use_container_width=True)
+    with tab_n:
+        conn = get_db()
+        ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
+        conn.close()
+        if not ruches:
+            st.warning("Créez d'abord une ruche.")
+            return
+        with st.form("form_inspection", clear_on_submit=True):
+            ruche = st.selectbox(T("ruche_label"),
+                [f"{r['nom']} (#{r['id']})" for r in ruches])
+            date_i = st.date_input(T("date_label"), value=datetime.date.today())
+            c1, c2, c3 = st.columns(3)
+            poids = c1.number_input(T("poids_label"), min_value=0.0, step=0.5)
+            cadres = c2.number_input(T("cadres_label"), min_value=0, step=1)
+            varroa = c3.number_input(T("varroa_label"), min_value=0.0, max_value=100.0, step=0.1)
+            reine = st.checkbox(T("reine_vue_label"), value=True)
+            comportement = st.selectbox(T("comportement_label"),
+                                          ["calme","très calme","nerveuse","agressive"])
+            notes = st.text_area(T("notes"))
+            if st.form_submit_button(T("btn_enregistrer"), use_container_width=True):
+                rid = int(ruche.split("#")[1].rstrip(")"))
+                conn = get_db()
+                conn.execute("""INSERT INTO inspections
+                    (ruche_id, date_inspection, poids_kg, nb_cadres, varroa_pct,
+                    reine_vue, comportement, notes) VALUES (?,?,?,?,?,?,?,?)""",
+                    (rid, str(date_i), poids, cadres, varroa, int(reine), comportement, notes))
+                conn.commit()
+                conn.close()
+                log_action("Inspection ajoutée", f"Ruche {rid}")
+                st.success("✅ Inspection enregistrée.")
+                st.rerun()
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : TRAITEMENTS (message trilingue)
-# ════════════════════════════════════════════════════════════════════════════
 def page_traitements():
     st.markdown(T("trait_title"))
-    conn = get_db()
-
-    tab1, tab2 = st.tabs(["📋 En cours & historique", "➕ Nouveau traitement"])
-
-    with tab1:
-        df = pd.read_sql("""
-            SELECT t.id, r.nom as ruche, t.date_debut, t.date_fin, t.produit,
-                   t.pathologie, t.dose, t.duree_jours, t.statut, t.notes
-            FROM traitements t JOIN ruches r ON r.id=t.ruche_id
-            ORDER BY t.date_debut DESC
-        """, conn)
-        if not df.empty:
-            for _, row in df.iterrows():
-                if row["statut"] == "en_cours":
-                    debut = datetime.date.fromisoformat(row["date_debut"])
-                    jours_ecoulés = (datetime.date.today() - debut).days
-                    duree = row["duree_jours"] or 21
-                    progress = min(jours_ecoulés / duree, 1.0)
-                    with st.container():
-                        col1, col2 = st.columns([3, 1])
-                        col1.markdown(f"**{row['ruche']}** — {row['produit']} ({row['pathologie']}) · Dose : {row['dose']}")
-                        col1.progress(progress, text=f"Jour {jours_ecoulés}/{duree}")
-                        col2.markdown(f"<span class='badge-warn'>En cours</span>", unsafe_allow_html=True)
-                    st.markdown("---")
-            st.dataframe(df, use_container_width=True, hide_index=True)
-        else:
+    tab_h, tab_n = st.tabs([T("tab_encours"), T("tab_nouveau_trait")])
+    with tab_h:
+        conn = get_db()
+        df = pd.read_sql_query(
+            "SELECT t.id, r.nom AS ruche, t.date_debut, t.date_fin, t.produit, "
+            "t.pathologie, t.dose, t.duree_jours, t.statut, t.notes "
+            "FROM traitements t LEFT JOIN ruches r ON r.id=t.ruche_id "
+            "ORDER BY t.date_debut DESC", conn)
+        conn.close()
+        if df.empty:
             st.info(T("no_trait"))
-
-    with tab2:
-        ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-        opts = {r[1]: r[0] for r in ruches}
-        with st.form("add_traitement"):
-            col1, col2 = st.columns(2)
-            ruche_sel = col1.selectbox("Ruche", opts.keys())
-            produit = col2.text_input("Produit", placeholder="Acide oxalique")
-            col3, col4 = st.columns(2)
-            pathologie = col3.selectbox("Pathologie", ["Varroa", "Loque américaine", "Nosémose", "Foulbrood", "Autre"])
-            dose = col4.text_input("Dose", placeholder="50 ml")
-            col5, col6 = st.columns(2)
-            date_debut = col5.date_input("Date début", datetime.date.today())
-            duree = col6.number_input("Durée (jours)", 1, 90, 21)
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
+    with tab_n:
+        conn = get_db()
+        ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
+        conn.close()
+        with st.form("form_traitement", clear_on_submit=True):
+            if ruches:
+                ruche = st.selectbox(T("ruche_label"),
+                    [f"{r['nom']} (#{r['id']})" for r in ruches])
+            c1, c2 = st.columns(2)
+            debut = c1.date_input("Date début", value=datetime.date.today())
+            fin = c2.date_input("Date fin", value=datetime.date.today() + datetime.timedelta(days=7))
+            produit = st.text_input("Produit")
+            pathologie = st.text_input("Pathologie")
+            c1, c2 = st.columns(2)
+            dose = c1.text_input("Dose")
+            duree = c2.number_input("Durée (jours)", min_value=0, step=1)
             notes = st.text_area("Notes")
-            submitted = st.form_submit_button("✅ Enregistrer le traitement")
-
-        if submitted and produit:
-            date_fin = date_debut + datetime.timedelta(days=duree)
-            conn.execute("""
-                INSERT INTO traitements (ruche_id,date_debut,date_fin,produit,pathologie,dose,duree_jours,statut,notes)
-                VALUES (?,?,?,?,?,?,?,'en_cours',?)
-            """, (opts[ruche_sel], str(date_debut), str(date_fin), produit, pathologie, dose, duree, notes))
-            conn.commit()
-            log_action("Traitement débuté", f"Ruche {ruche_sel} — {produit} ({pathologie})")
-            _t_ok = {"fr": "✅ Traitement enregistré.", "en": "✅ Treatment saved.", "ar": "✅ تم تسجيل العلاج."}
-            st.success(_t_ok.get(get_lang(), _t_ok["fr"]))
-            st.rerun()
-
-    conn.close()
+            if st.form_submit_button("💾 Enregistrer", use_container_width=True):
+                rid = int(ruche.split("#")[1].rstrip(")")) if ruches else None
+                conn = get_db()
+                conn.execute("""INSERT INTO traitements
+                    (ruche_id, date_debut, date_fin, produit, pathologie, dose,
+                    duree_jours, statut, notes) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (rid, str(debut), str(fin), produit, pathologie, dose, duree, "en_cours", notes))
+                conn.commit()
+                conn.close()
+                st.success("✅ Traitement enregistré.")
+                st.rerun()
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : PRODUCTIONS (message trilingue)
-# ════════════════════════════════════════════════════════════════════════════
 def page_productions():
     st.markdown(T("prod_title"))
+    tab_h, tab_g, tab_n = st.tabs([T("tab_recoltes"), T("tab_graphiques"), T("tab_nouvelle_rec")])
     conn = get_db()
-
-    total_miel = conn.execute("SELECT COALESCE(SUM(quantite_kg),0) FROM recoltes WHERE type_produit='miel'").fetchone()[0]
-    total_pollen = conn.execute("SELECT COALESCE(SUM(quantite_kg),0) FROM recoltes WHERE type_produit='pollen'").fetchone()[0]
-    total_gr = conn.execute("SELECT COALESCE(SUM(quantite_kg),0) FROM recoltes WHERE type_produit='gelée royale'").fetchone()[0]
-
-    col1, col2, col3 = st.columns(3)
-    col1.metric("🍯 Miel total (kg)", f"{total_miel:.1f}", "Humidité moy. 17.2%")
-    col2.metric("🌼 Pollen (kg)", f"{total_pollen:.1f}", "Qualité A")
-    col3.metric("👑 Gelée royale (kg)", f"{total_gr:.2f}", "10-HDA 2.1%")
-
-    tab1, tab2, tab3 = st.tabs([T("tab_recoltes"), T("tab_graphiques"), T("tab_nouvelle_rec")])
-
-    with tab1:
-        df = pd.read_sql("""
-            SELECT rec.id, r.nom as ruche, rec.date_recolte, rec.type_produit,
-                   rec.quantite_kg, rec.humidite_pct, rec.ph, rec.hda_pct, rec.qualite, rec.notes
-            FROM recoltes rec JOIN ruches r ON r.id=rec.ruche_id
-            ORDER BY rec.date_recolte DESC
-        """, conn)
-        if not df.empty:
-            st.dataframe(df, use_container_width=True, hide_index=True)
-            csv = df.to_csv(index=False).encode("utf-8")
-            st.download_button("⬇️ Exporter CSV", csv, "recoltes.csv", "text/csv")
-
-    with tab2:
-        df_g = pd.read_sql("""
-            SELECT strftime('%Y-%m', date_recolte) as mois, type_produit, SUM(quantite_kg) as total
-            FROM recoltes GROUP BY mois, type_produit ORDER BY mois
-        """, conn)
-        if not df_g.empty:
-            fig = px.area(df_g, x="mois", y="total", color="type_produit",
-                          color_discrete_map={"miel":"#C8820A","pollen":"#F5C842","gelée royale":"#8B7355"},
-                          template="plotly_white")
-            fig.update_layout(height=320, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                              margin=dict(t=10,b=10,l=0,r=0))
-            st.plotly_chart(fig, use_container_width=True)
-
-        df_r = pd.read_sql("""
-            SELECT r.nom, SUM(rec.quantite_kg) as total FROM recoltes rec
-            JOIN ruches r ON r.id=rec.ruche_id WHERE rec.type_produit='miel'
-            GROUP BY r.nom ORDER BY total DESC
-        """, conn)
-        if not df_r.empty:
-            fig2 = px.bar(df_r, x="nom", y="total", template="plotly_white",
-                          color_discrete_sequence=["#C8820A"])
-            fig2.update_layout(height=280, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                               margin=dict(t=10,b=10,l=0,r=0), title="Production de miel par ruche (kg)")
-            st.plotly_chart(fig2, use_container_width=True)
-
-    with tab3:
-        ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-        opts = {r[1]: r[0] for r in ruches}
-        with st.form("add_recolte"):
-            col1, col2, col3 = st.columns(3)
-            ruche_sel = col1.selectbox("Ruche", opts.keys())
-            type_prod = col2.selectbox("Produit", ["miel", "pollen", "gelée royale", "propolis"])
-            date_rec = col3.date_input("Date récolte", datetime.date.today())
-            col4, col5 = st.columns(2)
-            quantite = col4.number_input("Quantité (kg)", 0.0, 500.0, 10.0, 0.1)
-            qualite = col5.selectbox("Qualité", ["A+", "A", "B", "C"])
-            col6, col7, col8 = st.columns(3)
-            humidite = col6.number_input("Humidité (%)", 0.0, 30.0, 17.5, 0.1)
-            ph = col7.number_input("pH", 2.0, 7.0, 3.9, 0.1)
-            hda = col8.number_input("10-HDA (%)", 0.0, 5.0, 0.0, 0.1)
-            notes = st.text_area("Notes")
-            submitted = st.form_submit_button("✅ Enregistrer la récolte")
-
-        if submitted:
-            conn.execute("""
-                INSERT INTO recoltes (ruche_id,date_recolte,type_produit,quantite_kg,humidite_pct,ph,hda_pct,qualite,notes)
-                VALUES (?,?,?,?,?,?,?,?,?)
-            """, (opts[ruche_sel], str(date_rec), type_prod, quantite,
-                  humidite if humidite > 0 else None,
-                  ph if ph > 0 else None,
-                  hda if hda > 0 else None, qualite, notes))
-            conn.commit()
-            log_action("Récolte enregistrée", f"{quantite} kg de {type_prod} — ruche {ruche_sel}")
-            _p_ok = {"fr": f"✅ {quantite} kg de {type_prod} enregistrés.",
-                     "en": f"✅ {quantite} kg of {type_prod} saved.",
-                     "ar": f"✅ {quantite} كغ من {type_prod} تم تسجيلها."}
-            st.success(_p_ok.get(get_lang(), _p_ok["fr"]))
-            st.rerun()
-
+    df = pd.read_sql_query(
+        "SELECT re.id, r.nom AS ruche, re.date_recolte, re.type_produit, re.quantite_kg, "
+        "re.humidite_pct, re.ph, re.hda_pct, re.qualite, re.notes "
+        "FROM recoltes re LEFT JOIN ruches r ON r.id=re.ruche_id "
+        "ORDER BY re.date_recolte DESC", conn)
+    ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
     conn.close()
+    with tab_h:
+        if df.empty:
+            st.info("Aucune récolte.")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
+    with tab_g:
+        if not df.empty:
+            df_g = df.groupby(["type_produit", "ruche"])["quantite_kg"].sum().reset_index()
+            st.plotly_chart(px.bar(df_g, x="ruche", y="quantite_kg", color="type_produit",
+                                    title=T("prod_title"), color_discrete_sequence=px.colors.qualitative.Set2),
+                             use_container_width=True)
+    with tab_n:
+        with st.form("form_recolte", clear_on_submit=True):
+            if ruches:
+                ruche = st.selectbox(T("ruche_label"),
+                    [f"{r['nom']} (#{r['id']})" for r in ruches])
+            c1, c2 = st.columns(2)
+            date_r = c1.date_input(T("date_label"), value=datetime.date.today())
+            type_p = c2.selectbox("Type", ["miel", "pollen", "gelée royale", "propolis", "cire"])
+            c1, c2, c3 = st.columns(3)
+            qte = c1.number_input("Quantité (kg)", min_value=0.0, step=0.1)
+            humidite = c2.number_input("Humidité (%)", min_value=0.0, step=0.1)
+            ph = c3.number_input("pH", min_value=0.0, step=0.1)
+            qualite = st.selectbox("Qualité", ["A+", "A", "B", "C"])
+            notes = st.text_area("Notes")
+            if st.form_submit_button("💾 Enregistrer", use_container_width=True):
+                rid = int(ruche.split("#")[1].rstrip(")")) if ruches else None
+                conn = get_db()
+                conn.execute("""INSERT INTO recoltes
+                    (ruche_id, date_recolte, type_produit, quantite_kg, humidite_pct,
+                    ph, qualite, notes) VALUES (?,?,?,?,?,?,?,?)""",
+                    (rid, str(date_r), type_p, qte, humidite, ph, qualite, notes))
+                conn.commit()
+                conn.close()
+                st.success("✅ Récolte enregistrée.")
+                st.rerun()
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : MORPHOMÉTRIE IA (avec message trilingue pour classification locale)
-# ════════════════════════════════════════════════════════════════════════════
-RUTTNER_REF = {
-    "intermissa":   {"aile": (8.9, 9.4), "cubital": (2.0, 2.8), "glossa": (5.8, 6.3)},
-    "sahariensis":  {"aile": (9.0, 9.5), "cubital": (1.9, 2.5), "glossa": (6.0, 6.5)},
-    "ligustica":    {"aile": (9.2, 9.8), "cubital": (2.5, 3.2), "glossa": (6.3, 6.8)},
-    "carnica":      {"aile": (9.3, 9.9), "cubital": (2.2, 3.0), "glossa": (6.4, 7.0)},
-    "hybride":      {"aile": (8.5, 9.5), "cubital": (1.8, 3.5), "glossa": (5.5, 6.8)},
-}
-
-def classify_race(aile, cubital, glossa):
-    scores = {}
-    for race, ref in RUTTNER_REF.items():
-        s = 0
-        for val, (lo, hi) in [(aile, ref["aile"]), (cubital, ref["cubital"]), (glossa, ref["glossa"])]:
-            if val is None:
-                s += 0.5
-            elif lo <= val <= hi:
-                s += 1.0
-            else:
-                dist = min(abs(val - lo), abs(val - hi))
-                s += max(0, 1.0 - dist * 0.5)
-        scores[race] = s
-    total = sum(scores.values()) or 1
-    return {r: round(v / total * 100) for r, v in scores.items()}
-
-
-DIAMETRES_ETALONS = {
-    "Pièce 10 DA": 20.0,
-    "Pièce 1€":    23.25,
-    "Pièce 1$":    26.5,
-}
-
-
-def model_supporte_vision():
-    prov = get_active_provider()
-    model = get_active_model()
-    cfg = IA_PROVIDERS.get(prov, {})
-    if not cfg.get("vision"):
-        return False
-    if cfg.get("type") == "google" and model.startswith("gemma"):
-        return False
-    return True
-
-
-def ia_mesurer_morphometrie_auto(image_bytes, etalon_type="Pièce 10 DA"):
-    diametre_etalon_mm = DIAMETRES_ETALONS.get(etalon_type, 20.0)
-    prompt = f"""Tu es un expert en morphométrie apicole et en analyse d'images.
-Tu reçois une photo macro d'une abeille (Apis mellifera) placée à côté d'une pièce de monnaie étalon ({etalon_type}, diamètre réel = {diametre_etalon_mm} mm) pour calibration.
-
-Analyse l'image et mesure avec précision :
-1. Détecte la pièce étalon pour calibrer l'échelle pixels/mm
-2. Mesure les structures morphologiques de l'abeille
-
-Retourne UNIQUEMENT un objet JSON valide (sans balises markdown, sans texte avant ou après) :
-{{
-  "calibration_detectee": true,
-  "etalon_utilise": "{etalon_type}",
-  "longueur_aile_mm": 9.2,
-  "largeur_aile_mm": 3.1,
-  "indice_cubital": 2.3,
-  "glossa_mm": 6.1,
-  "tomentum": 2,
-  "pigmentation": "Brun foncé",
-  "confiance_mesure_pct": 85,
-  "notes_auto": "Courte description de ce que tu as observé sur la photo",
-  "avertissements": []
-}}
-
-Règles :
-- tomentum : entier entre 0 et 3
-- pigmentation : exactement l'une de ces valeurs : "Noir", "Brun foncé", "Brun clair", "Jaune"
-- Si tu ne peux pas mesurer un paramètre, garde la valeur typique d'Apis mellifera intermissa
-- confiance_mesure_pct : ton niveau de confiance global en %
-- avertissements : liste de messages si la photo est floue, étalon absent, etc.
-"""
-    return ia_call_json(prompt, image_bytes)
+def page_pedigree():
+    st.markdown(T("pedigree_title"))
+    tab_l, tab_a, tab_t = st.tabs([T("tab_reines"), T("tab_add_reine"), T("tab_arbre")])
+    with tab_l:
+        conn = get_db()
+        df = pd.read_sql_query("SELECT * FROM reines ORDER BY nom", conn)
+        conn.close()
+        if df.empty:
+            st.info(T("no_reine"))
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
+    with tab_a:
+        st.markdown(T("nouvelle_reine"))
+        conn = get_db()
+        ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
+        reines = conn.execute("SELECT id, nom FROM reines ORDER BY nom").fetchall()
+        conn.close()
+        with st.form("form_reine", clear_on_submit=True):
+            nom_r = st.text_input(T("nom_reine"))
+            c1, c2 = st.columns(2)
+            ruche_opts = [T("q_none")] + [f"{r['nom']} (#{r['id']})" for r in ruches]
+            ruche_sel = c1.selectbox(T("ruche_associee"), ruche_opts)
+            race_r = c2.text_input(T("race"))
+            mere_opts = [T("q_none")] + [f"{r['nom']} (#{r['id']})" for r in reines]
+            pere_opts = [T("q_none")] + [f"{r['nom']} (#{r['id']})" for r in reines]
+            mere_sel = st.selectbox(T("mere"), mere_opts)
+            pere_sel = st.selectbox(T("pere"), pere_opts)
+            date_n = st.date_input(T("date_naissance"), value=datetime.date.today())
+            notes = st.text_area(T("notes_perf"))
+            if st.form_submit_button(T("btn_save_reine"), use_container_width=True):
+                if not nom_r:
+                    st.error("Nom obligatoire")
+                else:
+                    ruche_id = None if ruche_sel == T("q_none") else int(ruche_sel.split("#")[1].rstrip(")"))
+                    mere_id = None if mere_sel == T("q_none") else int(mere_sel.split("#")[1].rstrip(")"))
+                    pere_id = None if pere_sel == T("q_none") else int(pere_sel.split("#")[1].rstrip(")"))
+                    conn = get_db()
+                    conn.execute("""INSERT INTO reines
+                        (nom, ruche_id, race, mere_id, pere_id, date_naissance, notes)
+                        VALUES (?,?,?,?,?,?,?)""",
+                        (nom_r, ruche_id, race_r, mere_id, pere_id, str(date_n), notes))
+                    conn.commit()
+                    conn.close()
+                    st.success(T("success_reine").format(nom_r))
+                    st.rerun()
+    with tab_t:
+        conn = get_db()
+        reines = conn.execute("SELECT * FROM reines").fetchall()
+        conn.close()
+        if not reines:
+            st.info(T("no_genealogie"))
+            return
+        st.markdown(T("arbre_titre"))
+        for r in reines:
+            mere = next((x for x in reines if x["id"] == r["mere_id"]), None)
+            pere = next((x for x in reines if x["id"] == r["pere_id"]), None)
+            st.markdown(f"**👑 {r['nom']}** ({r['race'] or '—'})")
+            st.caption(f"  ↳ {T('mere')} : {mere['nom'] if mere else '—'} · "
+                       f"{T('pere')} : {pere['nom'] if pere else '—'}")
 
 
-def ia_estimer_morphometrie_texte(etalon_type, px_etalon, px_aile, px_largeur,
-                                   px_cubital_a, px_cubital_b, px_cubital_c,
-                                   px_glossa, tomentum, pigmentation):
-    diametre_mm = DIAMETRES_ETALONS.get(etalon_type, 20.0)
-    prompt = f"""Tu es un expert en morphométrie apicole (méthode Ruttner 1988).
-L'utilisateur a mesuré manuellement les structures de l'abeille en pixels sur une photo,
-en utilisant une {etalon_type} (diamètre réel = {diametre_mm} mm) comme étalon.
-
-Mesures en pixels :
-- Diamètre pièce étalon : {px_etalon} px  → 1 mm = {px_etalon}/{diametre_mm:.1f} px
-- Longueur aile antérieure : {px_aile} px
-- Largeur aile : {px_largeur} px
-- Nervures cubitales a : {px_cubital_a} px, b : {px_cubital_b} px, c : {px_cubital_c} px
-- Longueur glossa : {px_glossa} px
-- Tomentum observé : {tomentum}/3
-- Pigmentation scutellum : {pigmentation}
-
-Calcule et retourne UNIQUEMENT un objet JSON valide :
-{{
-  "calibration_detectee": true,
-  "etalon_utilise": "{etalon_type}",
-  "echelle_px_par_mm": {round(px_etalon/diametre_mm, 4) if px_etalon > 0 else 0},
-  "longueur_aile_mm": 0.0,
-  "largeur_aile_mm": 0.0,
-  "indice_cubital": 0.0,
-  "glossa_mm": 0.0,
-  "tomentum": {tomentum},
-  "pigmentation": "{pigmentation}",
-  "confiance_mesure_pct": 90,
-  "notes_auto": "Mensuration assistée — calcul Gemma depuis mesures en pixels",
-  "avertissements": []
-}}
-
-Formules de calcul :
-- echelle = px_etalon / {diametre_mm}  (px par mm)
-- longueur_aile_mm = px_aile / echelle
-- largeur_aile_mm = px_largeur / echelle
-- indice_cubital = (px_cubital_a / px_cubital_b) / (px_cubital_b / px_cubital_c) si px_cubital_b > 0 et px_cubital_c > 0, sinon 2.3
-- glossa_mm = px_glossa / echelle
-Arrondis à 2 décimales. Si px = 0, utilise valeurs typiques d'A.m. intermissa.
-"""
-    return ia_call_json(prompt)
+def page_meteo():
+    st.markdown(T("meteo_title"))
+    st.info("🌤️ Prévisions disponibles via API Météo si configurez la clé dans Admin.")
+    conn = get_db()
+    ruches = conn.execute("SELECT nom, localisation FROM ruches WHERE statut='actif'").fetchall()
+    conn.close()
+    for r in ruches:
+        st.markdown(f"- **{r['nom']}** — {r['localisation'] or '—'}")
 
 
-def _appliquer_mesures_auto(result):
-    if "error" in result:
-        st.error(f"❌ Erreur mensuration IA : {result['error']}")
+def page_alertes():
+    st.markdown(T("alerte_title"))
+    conn = get_db()
+    al = conn.execute(
+        "SELECT r.nom, i.varroa_pct, i.date_inspection FROM ruches r "
+        "JOIN inspections i ON i.ruche_id=r.id "
+        "WHERE i.varroa_pct >= 3.0 "
+        "AND i.id = (SELECT MAX(id) FROM inspections WHERE ruche_id=r.id) "
+        "ORDER BY i.varroa_pct DESC").fetchall()
+    conn.close()
+    if not al:
+        st.success(T("no_alert"))
+    else:
+        for a in al:
+            st.error(f"🔴 {a['nom']} — {a['varroa_pct']:.1f}% — {a['date_inspection']}")
+
+
+def page_journal():
+    st.markdown(T("journal_title"))
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM journal ORDER BY timestamp DESC LIMIT 200").fetchall()
+    conn.close()
+    if not rows:
+        st.info(T("journal_vide"))
         return
-    pig_valid = ["Noir", "Brun foncé", "Brun clair", "Jaune"]
-    pig_raw   = result.get("pigmentation", "Brun foncé")
-    st.session_state["morpho_aile"]         = float(result.get("longueur_aile_mm", 9.2))
-    st.session_state["morpho_largeur"]      = float(result.get("largeur_aile_mm", 3.1))
-    st.session_state["morpho_cubital"]      = float(result.get("indice_cubital", 2.3))
-    st.session_state["morpho_glossa"]       = float(result.get("glossa_mm", 6.1))
-    st.session_state["morpho_tomentum"]     = int(result.get("tomentum", 2))
-    st.session_state["morpho_pigmentation"] = pig_raw if pig_raw in pig_valid else "Brun foncé"
-    st.session_state["morpho_notes_auto"]   = result.get("notes_auto", "Mensuration assistée")
-    confiance_auto  = result.get("confiance_mesure_pct", 0)
-    avertissements  = result.get("avertissements", [])
+    df = pd.DataFrame([dict(r) for r in rows])
+    st.dataframe(df, use_container_width=True, hide_index=True)
 
-    st.success(f"✅ Mensuration terminée — confiance IA : **{confiance_auto}%**")
-    for av in avertissements:
-        st.warning(f"⚠️ {av}")
 
-    st.markdown("#### 📐 Mesures calculées")
-    col_r1, col_r2, col_r3, col_r4 = st.columns(4)
-    col_r1.metric("Aile ant. (mm)", f"{st.session_state['morpho_aile']:.2f}")
-    col_r2.metric("Largeur aile (mm)", f"{st.session_state['morpho_largeur']:.2f}")
-    col_r3.metric("Indice cubital", f"{st.session_state['morpho_cubital']:.2f}")
-    col_r4.metric("Glossa (mm)", f"{st.session_state['morpho_glossa']:.2f}")
-    col_r5, col_r6, _ = st.columns(3)
-    col_r5.metric("Tomentum", st.session_state["morpho_tomentum"])
-    col_r6.metric("Pigmentation", st.session_state["morpho_pigmentation"])
+def page_genetique():
+    st.markdown(T("genetique_title"))
+    conn = get_db()
+    df = pd.read_sql_query(
+        "SELECT r.nom, r.race, m.race_probable, m.longueur_aile_mm, m.indice_cubital, m.date_analyse "
+        "FROM ruches r LEFT JOIN morph_analyses m ON m.ruche_id=r.id "
+        "ORDER BY m.date_analyse DESC", conn)
+    conn.close()
+    if df.empty:
+        st.info(T("no_analyse"))
+    else:
+        st.dataframe(df, use_container_width=True, hide_index=True)
 
-    if st.session_state["morpho_notes_auto"]:
-        st.markdown(
-            f"<div style='background:#0F1117;border-left:3px solid #C8820A;padding:8px 12px;"
-            f"border-radius:4px;font-size:.85rem;color:#A8B4CC;margin-top:8px'>"
-            f"🔍 <i>{st.session_state['morpho_notes_auto']}</i></div>",
-            unsafe_allow_html=True
-        )
-    st.info("➡️ Mesures reportées dans **🔬 Analyse + IA** — vérifiez et lancez l'analyse complète.")
-    log_action("Morphométrie Auto", f"Mensuration — confiance {confiance_auto}%")
+
+def page_flore():
+    st.markdown(T("flore_title"))
+    flore = [
+        {"espece": "Romarin", "type": "nectar+pollen", "periode": "Fév-Mai"},
+        {"espece": "Thym", "type": "nectar+pollen", "periode": "Avr-Juin"},
+        {"espece": "Jujubier", "type": "nectar", "periode": "Avr-Juin"},
+        {"espece": "Lavande", "type": "nectar+pollen", "periode": "Mai-Juil"},
+        {"espece": "Eucalyptus", "type": "nectar", "periode": "Juin-Sept"},
+        {"espece": "Olivier", "type": "pollen", "periode": "Avr-Mai"},
+        {"espece": "Chêne-liège", "type": "pollen", "periode": "Avr-Mai"},
+    ]
+    st.dataframe(pd.DataFrame(flore), use_container_width=True, hide_index=True)
+
+
+def page_scanner_cadre():
+    st.markdown(T("scanner_title"))
+    conn = get_db()
+    ruches = conn.execute("SELECT id, nom FROM ruches ORDER BY nom").fetchall()
+    conn.close()
+    ruche_sel = st.selectbox(T("ruche_label"),
+        [f"{r['nom']} (#{r['id']})" for r in ruches] if ruches else [T("q_none")])
+    img = st.camera_input("📸 Photo du cadre") or st.file_uploader("Ou image", type=["jpg","png"])
+    if img and widget_ia_selector():
+        image_bytes = img.getvalue()
+        with st.spinner("Analyse IA..."):
+            r = analyser_cadre_ia(image_bytes)
+        if "error" in r:
+            st.error(r["error"])
+        else:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("🐝 Abeilles", r.get("nb_abeilles", 0))
+            c2.metric("👑 Reine", "✅" if r.get("reine_detectee") else "❌")
+            c3.metric("🕷️ Varroa", "✅" if r.get("varroa_visible") else "❌")
+            st.write(f"**Couvain sain :** {r.get('couvain_sain_pct', 0)}%")
+            st.write(f"**Maladies :** {', '.join(r.get('maladies_detectees', []))}")
+            st.write(f"**Recommandations :** {r.get('recommandations', '')}")
+            st.write(f"**Commentaire :** {r.get('commentaire', '')}")
+            if ruches:
+                rid = int(ruche_sel.split("#")[1].rstrip(")"))
+                conn = get_db()
+                conn.execute("""INSERT INTO analyses_cadre
+                    (ruche_id, date_analyse, nb_abeilles, reine_detectee, maladies_detectees,
+                    varroa_visible, couvain_sain_pct, recommandations, ia_reponse)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (rid, str(datetime.date.today()), r.get("nb_abeilles"), int(r.get("reine_detectee", False)),
+                     json.dumps(r.get("maladies_detectees", [])), int(r.get("varroa_visible", False)),
+                     r.get("couvain_sain_pct"), r.get("recommandations"), json.dumps(r)))
+                conn.commit()
+                conn.close()
+
+
+def page_transhumance():
+    st.markdown(T("transhu_title"))
+    st.markdown(T("rechercher_ville"))
+    c1, c2 = st.columns([3, 1])
+    ville = c1.text_input(T("nom_ville_label"), "Tlemcen")
+    if c2.button(T("centrer_btn")):
+        lat, lon = geocode_ville(ville)
+        if lat and lon:
+            st.session_state["transhu_coords"] = (lat, lon)
+    coords = st.session_state.get("transhu_coords", (34.88, 1.32))
+    periode = st.selectbox("Période", ["Printemps", "Été", "Automne", "Hiver"])
+    if FOLIUM_OK:
+        m = folium.Map(location=coords, zoom_start=10)
+        folium.Marker(coords, popup=ville).add_to(m)
+        st_folium(m, width=700, height=400)
+    if st.button("🚀 Prédire avec IA") and widget_ia_selector():
+        with st.spinner("Analyse IA..."):
+            pred = predire_transhumance_ia(coords[0], coords[1], ville, periode)
+        st.json(pred)
+
+
+def page_vocal():
+    st.markdown(T("vocal_title"))
+    txt = st.text_area("🎤 Transcription vocale (dictée ou copiée)", height=150)
+    if txt and st.button("🤖 Extraire avec IA") and widget_ia_selector():
+        with st.spinner("Extraction..."):
+            data = extraire_inspection_ia(txt)
+        st.json(data)
 
 
 def page_morpho():
     st.markdown(T("morpho_title"))
-    st.markdown("<p style='color:#A8B4CC'>Mesures morphométriques + analyse IA multi-fournisseurs (Ruttner 1988)</p>",
-                unsafe_allow_html=True)
-
-    ia_active = widget_cle_api()
-
-    conn = get_db()
-    ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-    opts = {r[1]: r[0] for r in ruches}
-
-    specialisations = {
-        "intermissa": ["Production de miel", "Propolis abondante", "Résistance chaleur", "Adaptation locale"],
-        "sahariensis": ["Butinage intense", "Résistance extrême chaleur", "Économie eau"],
-        "ligustica": ["Production intensive miel", "Faible propolis", "Docilité"],
-        "carnica": ["Économie hivernale", "Butinage précoce", "Faible essaimage"],
-        "hybride": ["Variable selon parentaux", "Évaluation approfondie requise"],
-    }
-
-    # Initialiser les valeurs de session pour la mensuration auto
-    for k, v in [("morpho_aile", 9.2), ("morpho_largeur", 3.1), ("morpho_cubital", 2.3),
-                 ("morpho_glossa", 6.1), ("morpho_tomentum", 2),
-                 ("morpho_pigmentation", "Brun foncé"), ("morpho_notes_auto", "")]:
-        if k not in st.session_state:
-            st.session_state[k] = v
-
-    # Nouvel onglet pour la photogrammétrie
-    tab0, tab1, tab2, tab3 = st.tabs(["📷 Photogrammétrie (10 DA)", "🤖 Mensuration Auto IA", "🔬 Analyse + IA", "📜 Historique"])
-
-    # ── ONGLET 0 : PHOTOGRAMMÉTRIE AVEC DÉTECTION PIÈCE ────────────────────
-    with tab0:
-        st.markdown("### 📷 Photogrammétrie automatique - Pièce de 10 DA")
-        st.markdown("""
-        <div style='background:#0D2A1F;border:1px solid #1A5C3A;border-radius:8px;padding:10px;margin-bottom:12px'>
-        <b>⚙️ Fonctionnement :</b> Téléchargez une photo macro où figure une abeille à côté d'une pièce de 10 DA.
-        L'application détecte automatiquement la pièce (cercle), calibre l'échelle, puis mesure l'abeille.
-        </div>
-        """, unsafe_allow_html=True)
-
-        if not CV2_OK:
-            st.error("❌ OpenCV n'est pas installé. Installez-le avec `pip install opencv-python` pour utiliser cette fonctionnalité.")
+    st.caption("Photographiez une abeille à côté d'une pièce de 10 DA.")
+    img = st.camera_input("📸 Photo abeille + pièce")
+    if img and st.button("🔬 Mesurer"):
+        res = detect_piece_and_measure(img.getvalue())
+        if "error" in res:
+            st.error(res["error"])
         else:
-            img_photogram = st.file_uploader("📷 Photo (abeille + pièce 10 DA)", type=["jpg","jpeg","png"], key="photogram_img")
-            if img_photogram:
-                st.image(img_photogram, caption="Photo chargée", use_column_width=True)
-                if st.button("🔍 Détecter et mesurer automatiquement", use_container_width=True, type="primary"):
-                    with st.spinner("Analyse de l'image en cours..."):
-                        mesures = detect_piece_and_measure(img_photogram.read())
-                    if "error" in mesures:
-                        st.error(mesures["error"])
-                    else:
-                        st.success("✅ Détection réussie !")
-                        st.markdown("#### 📏 Résultats des mesures")
-                        col1, col2, col3 = st.columns(3)
-                        col1.metric("Longueur aile (mm)", f"{mesures['longueur_aile_mm']:.2f}")
-                        col2.metric("Largeur aile (mm)", f"{mesures['largeur_aile_mm']:.2f}")
-                        col3.metric("Glossa (mm)", f"{mesures['glossa_mm']:.2f}")
-                        st.metric("Indice cubital (estimé)", mesures['indice_cubital'])
-                        st.metric("Tomentum (estimé)", mesures['tomentum'])
-                        st.metric("Pigmentation (estimée)", mesures['pigmentation'])
-
-                        # Transférer les mesures dans session_state pour l'onglet Analyse
-                        st.session_state["morpho_aile"] = mesures['longueur_aile_mm']
-                        st.session_state["morpho_largeur"] = mesures['largeur_aile_mm']
-                        st.session_state["morpho_cubital"] = mesures['indice_cubital']
-                        st.session_state["morpho_glossa"] = mesures['glossa_mm']
-                        st.session_state["morpho_tomentum"] = mesures['tomentum']
-                        st.session_state["morpho_pigmentation"] = mesures['pigmentation']
-                        st.session_state["morpho_notes_auto"] = f"Mesures par photogrammétrie (pièce 10 DA), échelle {mesures['echelle_mm_par_px']:.4f} mm/px"
-
-                        st.info("✅ Les mesures ont été transférées vers l'onglet **🔬 Analyse + IA**. Vous pouvez maintenant lancer l'analyse IA.")
-
-    # ── ONGLET 1 : MENSURATION AUTO IA (inchangé) ───────────────────────────
-    with tab1:
-        st.markdown("### 📷 Mensuration morphométrique automatique par IA")
-
-        prov_now  = get_active_provider()
-        model_now = get_active_model()
-        vision_ok = model_supporte_vision()
-
-        if vision_ok:
-            st.markdown(
-                f"<div style='background:#0F2B1A;border:1px solid #34D399;border-left:4px solid #34D399;"
-                f"border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:.83rem;color:#34D399'>"
-                f"✅ <b>Mode Vision activé</b> — {prov_now} / {model_now} analyse directement la photo.</div>",
-                unsafe_allow_html=True
-            )
-        else:
-            st.markdown(
-                f"<div style='background:#1A1A0A;border:1px solid #F5A623;border-left:4px solid #F5A623;"
-                f"border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:.83rem;color:#F5A623'>"
-                f"🔢 <b>Mode Assisté activé</b> — {model_now} (sans vision). "
-                f"Mesurez les structures en pixels sur la photo, Gemma calcule les mm.</div>",
-                unsafe_allow_html=True
-            )
-
-        col_e1, col_e2 = st.columns([1, 2])
-        with col_e1:
-            etalon_type = st.selectbox(
-                "🪙 Pièce étalon",
-                list(DIAMETRES_ETALONS.keys()),
-                index=0,
-                help="Placez cette pièce à côté de l'abeille sur la photo."
-            )
-            st.markdown(
-                f"<small style='color:#F5A623'>Diamètre réel : <b>{DIAMETRES_ETALONS[etalon_type]} mm</b></small>",
-                unsafe_allow_html=True
-            )
-        with col_e2:
-            st.markdown(
-                """<div style='background:#0F1117;border:1px solid #3A4A66;border-radius:8px;
-                padding:8px 12px;font-size:.81rem;color:#A8B4CC'>
-                <b style='color:#F5A623'>💡 Conseils photo :</b>
-                Éclairage uniforme · Abeille aplatie · Aile bien dépliée ·
-                Pièce dans le même plan · Résolution ≥ 1 MP
-                </div>""",
-                unsafe_allow_html=True
-            )
-
-        img_auto = st.file_uploader(
-            "📷 Photo macro abeille + pièce étalon",
-            type=["jpg", "jpeg", "png", "webp"],
-            key="morpho_auto_img"
-        )
-
-        if img_auto:
-            st.image(img_auto, caption="Photo chargée", use_column_width=True)
-
-        if vision_ok:
-            btn_auto = st.button(
-                "🔬 Lancer la mensuration automatique par IA",
-                disabled=(not ia_active or img_auto is None),
-                use_container_width=True,
-                type="primary"
-            )
-            if not ia_active:
-                st.info("🔑 Configurez votre clé API IA.")
-            elif img_auto is None:
-                st.info("⬆️ Chargez une photo pour lancer la mensuration.")
-
-            if btn_auto and img_auto and ia_active:
-                img_bytes = img_auto.read()
-                with st.spinner(f"🤖 {model_now} analyse la photo et mesure les structures..."):
-                    result = ia_mesurer_morphometrie_auto(img_bytes, etalon_type)
-                _appliquer_mesures_auto(result)
-        else:
-            st.markdown("---")
-            st.markdown(
-                "#### 📏 Mesurez les structures en pixels sur votre photo\n"
-                "<small style='color:#A8B4CC'>Utilisez un logiciel comme "
-                "<b>ImageJ</b>, <b>GIMP</b> ou l'outil de mesure de votre téléphone. "
-                "Mesurez la pièce étalon d'abord pour calibrer, puis chaque structure.</small>",
-                unsafe_allow_html=True
-            )
-
-            col_px1, col_px2 = st.columns(2)
-            with col_px1:
-                px_etalon   = st.number_input(f"📏 Diamètre {etalon_type} (px)", 10, 5000, 400, 1,
-                                               help="Mesurez le diamètre de la pièce en pixels")
-                px_aile     = st.number_input("📏 Longueur aile antérieure (px)", 0, 5000, 0, 1)
-                px_largeur  = st.number_input("📏 Largeur aile (px)", 0, 5000, 0, 1)
-                px_glossa   = st.number_input("📏 Longueur glossa (px)", 0, 5000, 0, 1)
-
-            with col_px2:
-                st.markdown(
-                    "<small style='color:#A8B4CC'><b>Indice cubital :</b> "
-                    "mesurez les 3 segments de nervure a, b, c</small>",
-                    unsafe_allow_html=True
-                )
-                px_cubital_a = st.number_input("📏 Nervure cubitale a (px)", 0, 2000, 0, 1)
-                px_cubital_b = st.number_input("📏 Nervure cubitale b (px)", 0, 2000, 0, 1)
-                px_cubital_c = st.number_input("📏 Nervure cubitale c (px)", 0, 2000, 0, 1)
-
-                tomentum_obs    = st.slider("👁️ Tomentum observé (0–3)", 0, 3, 2)
-                pig_opts        = ["Noir", "Brun foncé", "Brun clair", "Jaune"]
-                pigmentation_obs = st.selectbox("👁️ Pigmentation scutellum", pig_opts, index=1)
-
-            if px_etalon > 0:
-                echelle = px_etalon / DIAMETRES_ETALONS[etalon_type]
-                st.markdown(
-                    f"<div style='background:#0F1117;border:1px solid #3A4A66;border-radius:6px;"
-                    f"padding:6px 12px;font-size:.82rem;color:#A8B4CC;margin-top:4px'>"
-                    f"📐 Échelle calculée : <b style='color:#F5A623'>{echelle:.1f} px/mm</b> "
-                    f"({'%.1f' % (px_aile/echelle)} mm aile · "
-                    f"{'%.1f' % (px_glossa/echelle) if px_glossa>0 else '—'} mm glossa)</div>",
-                    unsafe_allow_html=True
-                )
-
-            btn_calc = st.button(
-                "🧮 Calculer les mesures avec Gemma",
-                disabled=(not ia_active or px_etalon == 0),
-                use_container_width=True,
-                type="primary"
-            )
-            if not ia_active:
-                st.info("🔑 Configurez votre clé API IA.")
-            elif px_etalon == 0:
-                st.info("⬆️ Saisissez au moins le diamètre de la pièce étalon en pixels.")
-
-            if btn_calc and ia_active and px_etalon > 0:
-                with st.spinner(f"🧮 {model_now} calcule et estime les mesures morphométriques..."):
-                    result = ia_estimer_morphometrie_texte(
-                        etalon_type, px_etalon, px_aile, px_largeur,
-                        px_cubital_a, px_cubital_b, px_cubital_c,
-                        px_glossa, tomentum_obs, pigmentation_obs
-                    )
-                _appliquer_mesures_auto(result)
-
-    # ── ONGLET 2 : ANALYSE + IA (avec message trilingue pour classification locale)
-    with tab2:
-        _auto_filled = st.session_state.get("morpho_notes_auto", "") != ""
-        if _auto_filled:
-            st.markdown(
-                "<div style='background:#0F1117;border:1px solid #34D399;border-left:4px solid #34D399;"
-                "border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:.85rem;color:#34D399'>"
-                "✅ <b>Mesures pré-remplies par mensuration automatique IA</b> — vérifiez et ajustez si nécessaire.</div>",
-                unsafe_allow_html=True
-            )
-
-        col1, col2 = st.columns([1, 1.2])
-
-        with col1:
-            st.markdown("### 📐 Mesures morphométriques")
-            ruche_sel = st.selectbox("Ruche analysée", opts.keys())
-
-            _aile_def    = max(7.0, min(12.0, float(st.session_state.get("morpho_aile", 9.2))))
-            _largeur_def = max(2.0, min(5.0,  float(st.session_state.get("morpho_largeur", 3.1))))
-            _cubital_def = max(1.0, min(5.0,  float(st.session_state.get("morpho_cubital", 2.3))))
-            _glossa_def  = max(4.0, min(8.0,  float(st.session_state.get("morpho_glossa", 6.1))))
-            _tom_def     = max(0,   min(3,    int(st.session_state.get("morpho_tomentum", 2))))
-            _pig_opts    = ["Noir", "Brun foncé", "Brun clair", "Jaune"]
-            _pig_def     = st.session_state.get("morpho_pigmentation", "Brun foncé")
-            _pig_idx     = _pig_opts.index(_pig_def) if _pig_def in _pig_opts else 1
-
-            aile    = st.number_input("Longueur aile antérieure (mm)", 7.0, 12.0, _aile_def, 0.1)
-            largeur = st.number_input("Largeur aile (mm)", 2.0, 5.0, _largeur_def, 0.1)
-            cubital = st.number_input("Indice cubital", 1.0, 5.0, _cubital_def, 0.1,
-                                      help="Rapport distances nervures cubitales a/b ÷ b/c")
-            glossa  = st.number_input("Longueur glossa (mm)", 4.0, 8.0, _glossa_def, 0.1)
-            tomentum    = st.slider("Tomentum (densité poils thorax 0–3)", 0, 3, _tom_def)
-            pigmentation = st.selectbox("Pigmentation scutellum", _pig_opts, index=_pig_idx)
-            _notes_auto = st.session_state.get("morpho_notes_auto", "")
-            notes = st.text_area("Notes / Observations",
-                                 value=f"[Mensuration auto IA] {_notes_auto}" if _notes_auto else "")
-
-            st.markdown("### 📷 Photo macro (optionnel)")
-            st.markdown("<small style='color:#A8B4CC'>Photo macro de l'aile ou de l'abeille (si le fournisseur IA supporte la vision)</small>",
-                        unsafe_allow_html=True)
-            img_file = st.file_uploader("Photo macro abeille", type=["jpg","jpeg","png","webp"],
-                                        key="morpho_img")
-
-            col_btn1, col_btn2 = st.columns(2)
-            btn_local  = col_btn1.button("🔬 Classifier (local)", use_container_width=True)
-            btn_ia     = col_btn2.button("🤖 Analyser avec l'IA", use_container_width=True,
-                                          disabled=not ia_active)
-
-        with col2:
-            st.markdown("### 📊 Résultats — Classification Ruttner 1988")
-            scores     = classify_race(aile, cubital, glossa)
-            race_prob  = max(scores, key=scores.get)
-            confiance  = scores[race_prob]
-
-            st.markdown(f"""
-            <div style='background:#0F1117;border:1px solid #C8820A;border-left:4px solid #C8820A;
-                        border-radius:8px;padding:12px 16px;margin-bottom:12px'>
-                <div style='font-size:.95rem;font-weight:600;color:#F0F4FF'>
-                    Race probable : <span style='color:#F5A623'>Apis mellifera {race_prob}</span>
-                </div>
-                <div style='font-size:.78rem;color:#A8B4CC;margin-top:3px'>
-                    Algorithme local · Confiance {confiance}% ·
-                    aile={aile}mm / cubital={cubital} / glossa={glossa}mm
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-
-            couleurs = {"intermissa":"#C8820A","sahariensis":"#8B7355",
-                        "ligustica":"#2E7D32","carnica":"#1565C0","hybride":"#888"}
-            fig = go.Figure()
-            for race, pct in sorted(scores.items(), key=lambda x: -x[1]):
-                fig.add_trace(go.Bar(y=[race], x=[pct], orientation="h",
-                                     marker_color=couleurs.get(race,"#ccc"),
-                                     text=f"{pct}%", textposition="auto", name=race))
-            fig.update_layout(height=220, showlegend=False, template="plotly_white",
-                              paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                              margin=dict(t=0,b=0,l=0,r=10),
-                              xaxis=dict(range=[0,100], title="Confiance (%)"))
-            st.plotly_chart(fig, use_container_width=True)
-
-            prod_scores = {
-                "intermissa":   {"miel":4,"pollen":3,"propolis":5,"gr":2},
-                "sahariensis":  {"miel":3,"pollen":4,"propolis":3,"gr":2},
-                "ligustica":    {"miel":5,"pollen":3,"propolis":1,"gr":3},
-                "carnica":      {"miel":4,"pollen":4,"propolis":2,"gr":3},
-                "hybride":      {"miel":3,"pollen":3,"propolis":3,"gr":2},
-            }
-            ps = prod_scores.get(race_prob, {"miel":3,"pollen":3,"propolis":3,"gr":2})
-            st.markdown("**Potentiel de production estimé (algorithme local) :**")
-            cols_s = st.columns(4)
-            for col, (label, icon, key) in zip(cols_s, [
-                ("Miel","🍯","miel"), ("Pollen","🌼","pollen"),
-                ("Propolis","🟤","propolis"), ("Gelée R.","👑","gr")
-            ]):
-                note = ps[key]
-                etoiles = "⭐" * note + "☆" * (5 - note)
-                col.markdown(f"<div style='text-align:center;font-size:.75rem;color:#A8B4CC'>{icon} {label}</div>"
-                             f"<div style='text-align:center;font-size:.85rem'>{etoiles}</div>",
-                             unsafe_allow_html=True)
-
-        if btn_local:
-            rid = opts[ruche_sel]
-            conf_json = json.dumps([{"race": r, "confiance": p} for r, p in scores.items()])
-            spec = " / ".join(specialisations.get(race_prob, []))
-            conn.execute("""
-                INSERT INTO morph_analyses
-                (ruche_id,date_analyse,longueur_aile_mm,largeur_aile_mm,indice_cubital,
-                 glossa_mm,tomentum,pigmentation,race_probable,confiance_json,specialisation,notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-            """, (rid, str(datetime.date.today()), aile, largeur, cubital,
-                  glossa, tomentum, pigmentation, race_prob, conf_json, spec, notes))
-            conn.commit()
-            log_action("Morphométrie classifiée (local)", f"Ruche {ruche_sel} — {race_prob} {confiance}%")
-            result_json = {
-                "id_analyse": datetime.datetime.now().strftime("%Y%m%d_%H%M%S"),
-                "date": datetime.datetime.now().isoformat() + "Z",
-                "ruche": ruche_sel,
-                "morphometrie": {
-                    "mesures": {"longueur_aile_mm": aile, "largeur_aile_mm": largeur,
-                                "indice_cubital": cubital, "glossa_mm": glossa,
-                                "tomentum": tomentum, "pigmentation": pigmentation},
-                    "classification_raciale": [{"race": r, "confiance": p} for r, p in scores.items()],
-                    "race_probable": race_prob, "specialisation": spec,
-                }
-            }
-            _mo_ok = {"fr": f"✅ Classification locale sauvegardée : **{race_prob}** ({confiance}%)",
-                      "en": f"✅ Local classification saved: **{race_prob}** ({confiance}%)",
-                      "ar": f"✅ تم حفظ التصنيف المحلي: **{race_prob}** ({confiance}%)"}
-            st.success(_mo_ok.get(get_lang(), _mo_ok["fr"]))
-            st.download_button("⬇️ Télécharger JSON", json.dumps(result_json, indent=2, ensure_ascii=False),
-                               f"morpho_{datetime.date.today()}.json", "application/json")
-
-        if btn_ia:
-            img_bytes = img_file.read() if img_file else None
-            prov = get_active_provider()
-            with st.spinner(f"🤖 {prov} analyse les données morphométriques..."):
-                resultat_ia = ia_analyser_morphometrie(
-                    aile, largeur, cubital, glossa, tomentum, pigmentation,
-                    race_prob, confiance, img_bytes
-                )
-            if resultat_ia and not resultat_ia.startswith("❌"):
-                afficher_resultat_ia(resultat_ia, "Analyse morphométrique approfondie — IA")
-                log_action("Morphométrie IA", f"Ruche {ruche_sel} — analyse {prov} effectuée")
-                rid = opts[ruche_sel]
-                conf_json = json.dumps([{"race": r, "confiance": p} for r, p in scores.items()])
-                spec = " / ".join(specialisations.get(race_prob, []))
-                conn.execute("""
-                    INSERT INTO morph_analyses
-                    (ruche_id,date_analyse,longueur_aile_mm,largeur_aile_mm,indice_cubital,
-                     glossa_mm,tomentum,pigmentation,race_probable,confiance_json,specialisation,notes)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """, (rid, str(datetime.date.today()), aile, largeur, cubital,
-                      glossa, tomentum, pigmentation, race_prob, conf_json, spec,
-                      f"[IA] {notes}"))
-                conn.commit()
-            elif resultat_ia:
-                st.error(resultat_ia)
-            else:
-                st.warning("⚠️ IA non disponible. Configurez votre clé API via le sélecteur ci-dessus.")
-
-    with tab3:
-        df = pd.read_sql("""
-            SELECT m.id, r.nom as ruche, m.date_analyse, m.longueur_aile_mm,
-                   m.indice_cubital, m.glossa_mm, m.race_probable, m.specialisation, m.notes
-            FROM morph_analyses m JOIN ruches r ON r.id=m.ruche_id
-            ORDER BY m.date_analyse DESC
-        """, conn)
-        if not df.empty:
-            st.dataframe(df, use_container_width=True, hide_index=True)
-            csv = df.to_csv(index=False).encode("utf-8")
-            st.download_button("⬇️ Exporter CSV", csv, "morphometrie.csv", "text/csv")
-        else:
-            st.info(T("no_analyse"))
-
-    conn.close()
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Aile (mm)", res["longueur_aile_mm"])
+            c2.metric("Glossa (mm)", res["glossa_mm"])
+            c3.metric("Corps (mm)", res["longueur_corps_mm"])
+            if st.button("🤖 Analyse IA morphométrique") and widget_ia_selector():
+                with st.spinner("Analyse..."):
+                    r = ia_analyser_morphometrie(res["longueur_aile_mm"], res["largeur_aile_mm"],
+                        res["indice_cubital"], res["glossa_mm"], res["tomentum"],
+                        res["pigmentation"], "intermissa", 70)
+                if r:
+                    afficher_resultat_ia(r)
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : CARTOGRAPHIE (messages trilingues)
-# ════════════════════════════════════════════════════════════════════════════
 def page_carto():
     st.markdown(T("carto_title"))
-
-    ia_active = widget_cle_api()
-
     conn = get_db()
-    tab1, tab2, tab3 = st.tabs(["🗺️ Carte & Zones", "🌿 Analyse environnement IA", "➕ Ajouter une zone"])
-
-    with tab1:
-        df_zones  = pd.read_sql("SELECT * FROM zones", conn)
-        df_ruches = pd.read_sql("SELECT * FROM ruches WHERE statut='actif' AND latitude IS NOT NULL", conn)
-
-        # Recherche de ville
-        st.markdown(T("rechercher_ville"))
-        col_search1, col_search2 = st.columns([3, 1])
-        ville_recherche = col_search1.text_input(T("nom_ville_label"), placeholder="Ex: Tlemcen, Oran, Alger...")
-        if col_search2.button(T("centrer_btn"), use_container_width=True) and ville_recherche:
-            lat, lon = geocode_ville(ville_recherche)
-            if lat and lon:
-                st.session_state["map_center"] = (lat, lon)
-                st.success(f"Carte centrée sur {ville_recherche} ({lat:.4f}, {lon:.4f})")
-            else:
-                st.error("Ville non trouvée. Vérifiez l'orthographe.")
-
-        if FOLIUM_OK:
-            center_lat = st.session_state.get("map_center", (34.88, 1.32))[0] if "map_center" in st.session_state else (float(df_ruches["latitude"].mean()) if not df_ruches.empty else 34.88)
-            center_lon = st.session_state.get("map_center", (34.88, 1.32))[1] if "map_center" in st.session_state else (float(df_ruches["longitude"].mean()) if not df_ruches.empty else 1.32)
-
-            # Carte avec plusieurs couches
-            m = folium.Map(location=[center_lat, center_lon], zoom_start=13,
-                           tiles="https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
-                           attr="Google Satellite")
-            # Ajouter une couche OpenStreetMap avec les noms de villes (transparente)
-            folium.TileLayer(
-                tiles="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-                attr="&copy; <a href='https://www.openstreetmap.org/copyright'>OSM</a> &copy; CartoDB",
-                name="OpenStreetMap (labels)",
-                overlay=False,
-                control=True
-            ).add_to(m)
-            # Optionnel : ajouter une couche pour les frontières (via un GeoJSON, mais par simplicité on utilise OSM)
-
-            couleurs_pot = {"élevé":"green","modéré":"orange","faible":"red",
-                            "exceptionnel":"darkgreen","modere":"orange"}
-
-            for _, r in df_ruches.iterrows():
-                folium.Marker(
-                    [r["latitude"], r["longitude"]],
-                    popup=f"<b>{r['nom']}</b><br>{r['race']}<br>{r['localisation']}",
-                    icon=folium.Icon(color="orange", icon="home", prefix="fa")
-                ).add_to(m)
-
-            for _, z in df_zones.iterrows():
-                if z["latitude"] and z["longitude"]:
-                    col_m = couleurs_pot.get(str(z["potentiel"]).lower(), "blue")
-                    popup_html = f"""
-                    <b>{z['nom']}</b><br>
-                    Flore : {z['flore_principale']}<br>
-                    NDVI : {z['ndvi']}<br>
-                    Potentiel : {z['potentiel']}<br>
-                    Surface : {z['superficie_ha']} ha
-                    """
-                    folium.CircleMarker(
-                        [z["latitude"], z["longitude"]], radius=14,
-                        popup=folium.Popup(popup_html, max_width=200),
-                        color=col_m, fill=True, fill_color=col_m, fill_opacity=0.55
-                    ).add_to(m)
-
-            # Ajouter le contrôle des couches
-            folium.LayerControl().add_to(m)
-
-            st_folium(m, width="100%", height=420)
-        else:
-            st.warning("Installez `folium` et `streamlit-folium` pour la carte interactive.")
-
-        st.markdown("### 📋 Zones enregistrées")
-        if not df_zones.empty:
-            for _, z in df_zones.iterrows():
-                with st.expander(f"📍 {z['nom']} — {z['flore_principale']} · {z['potentiel']}"):
-                    col_z1, col_z2, col_z3, col_z4 = st.columns(4)
-                    col_z1.metric("Surface", f"{z['superficie_ha']} ha")
-                    col_z2.metric("NDVI", f"{z['ndvi']:.2f}")
-                    col_z3.metric("Type", z["type_zone"])
-                    col_z4.metric("Potentiel", z["potentiel"])
-
-                    if st.button(f"🤖 Analyser '{z['nom']}' avec l'IA",
-                                  key=f"ia_zone_{z['id']}", disabled=not ia_active):
-                        prov = get_active_provider()
-                        with st.spinner(f"🤖 {prov} analyse la zone..."):
-                            result = ia_analyser_zone_carto(
-                                z["nom"], z["flore_principale"],
-                                z["superficie_ha"], z["ndvi"],
-                                z["potentiel"], z["type_zone"],
-                                z["latitude"], z["longitude"]
-                            )
-                        if result and "error" not in result:
-                            _afficher_diagnostic_zone(result, z["nom"])
-                            log_action("Analyse IA zone", f"Zone '{z['nom']}' analysée par {prov}")
-                        elif result:
-                            st.error(f"Erreur IA : {result.get('error')}")
-                        else:
-                            st.warning("⚠️ Configurez votre clé API via le sélecteur ci-dessus.")
-
-    with tab2:
-        st.markdown("### 🌿 Analyse IA d'un environnement mellifère")
-        st.markdown("""
-        <div style='background:#0D2A1F;border:1px solid #1A5C3A;border-radius:8px;padding:12px;
-                    font-size:.83rem;color:#F0F4FF;margin-bottom:16px'>
-        📸 Décrivez votre environnement (ou téléversez une photo) et l'IA évalue
-        le potentiel <b>Miel / Pollen / Propolis / Gelée royale</b> sur une échelle /5 ⭐<br>
-        ✅ Fonctionne avec <b>Gemma, Claude, Groq, Mistral, OpenRouter</b> et tous les fournisseurs configurés.
-        </div>
-        """, unsafe_allow_html=True)
-
-        col_env1, col_env2 = st.columns([1.2, 1])
-        with col_env1:
-            description = st.text_area(
-                "Description de l'environnement *",
-                placeholder=(
-                    "Ex : Zone de garrigue méditerranéenne avec chênes-lièges dominants, "
-                    "romarin, lavande stoechas, thym et jujubiers en bordure. "
-                    "Exposition sud, altitude 600m, oued permanent à 300m, "
-                    "pas de cultures agricoles à proximité..."
-                ),
-                height=140,
-                key="env_description"
-            )
-            col_s1, col_s2 = st.columns(2)
-            saison = col_s1.selectbox("Saison actuelle",
-                                       ["Printemps","Été","Automne","Hiver"], key="env_saison")
-            col_lat, col_lon = st.columns(2)
-            env_lat = col_lat.number_input("Latitude (optionnel)", -90.0, 90.0, 34.88, 0.0001,
-                                            format="%.4f", key="env_lat")
-            env_lon = col_lon.number_input("Longitude (optionnel)", -180.0, 180.0, 1.32, 0.0001,
-                                            format="%.4f", key="env_lon")
-
-        with col_env2:
-            st.markdown("**📷 Photo du paysage / de la flore (optionnel)**")
-            env_img = st.file_uploader("Photo paysage ou flore", type=["jpg","jpeg","png","webp"],
-                                        key="env_img")
-            if env_img:
-                st.image(env_img, caption="Aperçu de l'environnement", use_container_width=True)
-
-        prov_actif = get_active_provider()
-        btn_env = st.button(f"🤖 Lancer l'analyse avec {prov_actif.split('(')[0].strip()}",
-                             use_container_width=True, disabled=not ia_active)
-
-        if not ia_active:
-            st.info("🔑 Configurez votre clé API (sélecteur ci-dessus) pour activer l'analyse IA.")
-
-        if btn_env:
-            if not description.strip():
-                st.warning("⚠️ Veuillez décrire l'environnement.")
-            else:
-                img_bytes = env_img.read() if env_img else None
-                with st.spinner(f"🤖 {prov_actif} analyse l'environnement mellifère... (5-15 secondes)"):
-                    resultat = ia_analyser_environnement(
-                        description, env_lat, env_lon, saison, img_bytes
-                    )
-                if resultat and not resultat.startswith("❌"):
-                    afficher_resultat_ia(resultat, "Analyse environnementale mellifère — IA")
-                    log_action("Analyse IA environnement",
-                               f"Zone {env_lat:.2f},{env_lon:.2f} — {saison} — {prov_actif}")
-
-                    st.markdown("---")
-                    st.markdown("**💾 Sauvegarder cette zone dans la cartographie ?**")
-                    with st.form("save_env_zone"):
-                        nom_z = st.text_input("Nom de la zone", "Zone analysée IA")
-                        type_z = st.selectbox("Type", ["nectar","pollen","nectar+pollen","propolis","mixte"])
-                        surf_z = st.number_input("Superficie estimée (ha)", 0.0, 5000.0, 10.0)
-                        if st.form_submit_button("💾 Sauvegarder dans la cartographie"):
-                            conn.execute("""
-                                INSERT INTO zones (nom,type_zone,latitude,longitude,superficie_ha,
-                                                   flore_principale,potentiel,notes)
-                                VALUES (?,?,?,?,?,?,?,?)
-                            """, (nom_z, type_z, env_lat, env_lon, surf_z,
-                                  description[:100], "élevé", "[IA] " + description[:200]))
-                            conn.commit()
-                            log_action("Zone sauvegardée depuis analyse IA", nom_z)
-                            _z_ok = {"fr": f"✅ Zone '{nom_z}' sauvegardée dans la cartographie !",
-                                     "en": f"✅ Zone '{nom_z}' saved to the map!",
-                                     "ar": f"✅ تم حفظ المنطقة '{nom_z}' في الخريطة!"}
-                            st.success(_z_ok.get(get_lang(), _z_ok["fr"]))
-                elif resultat:
-                    st.error(resultat)
-
-    with tab3:
-        with st.form("add_zone"):
-            col1, col2 = st.columns(2)
-            nom       = col1.text_input("Nom de la zone*")
-            type_zone = col2.selectbox("Type", ["nectar","pollen","nectar+pollen","propolis","mixte"])
-            col3, col4 = st.columns(2)
-            lat       = col3.number_input("Latitude", value=34.88, format="%.4f")
-            lon       = col4.number_input("Longitude", value=1.32, format="%.4f")
-            col5, col6, col7 = st.columns(3)
-            superficie = col5.number_input("Superficie (ha)", 0.0, 5000.0, 10.0)
-            flore      = col6.text_input("Flore principale")
-            ndvi       = col7.number_input("NDVI", 0.0, 1.0, 0.65, 0.01)
-            potentiel  = st.selectbox("Potentiel mellifère", ["faible","modéré","élevé","exceptionnel"])
-            notes      = st.text_area("Notes")
-            submitted  = st.form_submit_button("✅ Ajouter la zone")
-
-        if submitted and nom:
-            conn.execute("""
-                INSERT INTO zones (nom,type_zone,latitude,longitude,superficie_ha,
-                                   flore_principale,ndvi,potentiel,notes)
-                VALUES (?,?,?,?,?,?,?,?,?)
-            """, (nom, type_zone, lat, lon, superficie, flore, ndvi, potentiel, notes))
-            conn.commit()
-            log_action("Zone ajoutée", f"Zone '{nom}' — {flore} — NDVI {ndvi}")
-            _za_ok = {"fr": f"✅ Zone '{nom}' ajoutée.",
-                      "en": f"✅ Zone '{nom}' added.",
-                      "ar": f"✅ تمت إضافة المنطقة '{nom}'"}
-            st.success(_za_ok.get(get_lang(), _za_ok["fr"]))
-            st.rerun()
-
+    df = pd.read_sql_query("SELECT * FROM zones", conn)
     conn.close()
-
-
-def _afficher_diagnostic_zone(result, nom_zone):
-    d = result.get("diagnostic", {})
-    scores = result.get("scores", {})
-
-    st.markdown(f"""
-    <div style='background:linear-gradient(135deg,#F0F9F0,#1E2535);
-                border:1px solid #2E7D32;border-left:4px solid #2E7D32;
-                border-radius:10px;padding:16px;margin:8px 0'>
-        <div style='font-family:Playfair Display,serif;font-size:.95rem;font-weight:600;
-                    color:#6EE7B7;margin-bottom:10px'>🤖 Diagnostic IA — {nom_zone}</div>
-        <div style='display:flex;gap:20px;flex-wrap:wrap;margin-bottom:10px'>
-            <span>🌿 Potentiel : <b>{d.get('potentiel_global','—')}</b></span>
-            <span>📊 Indice mellifère : <b>{d.get('indice_mellifere','—')}/10</b></span>
-            <span>🐝 Capacité : <b>{d.get('capacite_ruches','—')} ruches</b></span>
-            <span>📅 Pic : <b>{d.get('saison_pic','—')}</b></span>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    if scores:
-        st.markdown("**Scores de production :**")
-        cols_sc = st.columns(4)
-        icons = {"miel":"🍯","pollen":"🌼","propolis":"🟤","gelee_royale":"👑"}
-        labels = {"miel":"Miel","pollen":"Pollen","propolis":"Propolis","gelee_royale":"Gelée royale"}
-        for col, key in zip(cols_sc, ["miel","pollen","propolis","gelee_royale"]):
-            s = scores.get(key, {})
-            with col:
-                st.markdown(f"""
-                <div style='text-align:center;background:#1E2535;border:1px solid #2E3A52;
-                            border-radius:8px;padding:10px'>
-                    <div style='font-size:1.2rem'>{icons[key]}</div>
-                    <div style='font-size:.75rem;color:#A8B4CC;font-weight:500'>{labels[key]}</div>
-                    <div style='font-size:.9rem'>{s.get('etoiles','—')}</div>
-                    <div style='font-size:.7rem;color:#A8B4CC'>{s.get('detail','')[:50]}</div>
-                </div>
-                """, unsafe_allow_html=True)
-
-    flore_list = result.get("flore_identifiee", [])
-    if flore_list:
-        st.markdown("**Flore identifiée par l'IA :**")
-        df_f = pd.DataFrame(flore_list)
-        st.dataframe(df_f, use_container_width=True, hide_index=True)
-
-    recs = result.get("recommandations", [])
-    if recs:
-        st.markdown("**Recommandations :**")
-        for r in recs:
-            st.markdown(f"- {r}")
-
-    resume = result.get("resume", "")
-    if resume:
-        st.info(f"📝 {resume}")
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : ASSISTANT VOCAL D'INSPECTION (messages trilingues)
-# ════════════════════════════════════════════════════════════════════════════
-def page_assistant_vocal():
-    st.markdown(T("vocal_title"))
-    st.markdown("Dictée intelligente : parlez, l'IA extrait les données d'inspection.")
-
-    ia_active = widget_cle_api()
-    conn = get_db()
-    ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-    opts = {r[1]: r[0] for r in ruches}
-
-    col1, col2 = st.columns([1, 1])
-    with col1:
-        ruche_sel = st.selectbox("Ruche à inspecter", opts.keys())
-    with col2:
-        date_insp = st.date_input("Date d'inspection", datetime.date.today())
-
-    # Composant HTML/JS pour la reconnaissance vocale (Web Speech API)
-    st.markdown("""
-    <div style="background:#0F1117; border:1px solid #C8820A; border-radius:8px; padding:16px; margin:12px 0">
-        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
-            <button id="startRecog" style="background:#C8820A; border:none; border-radius:30px; padding:8px 20px; color:white; font-weight:bold">🎙️ Démarrer l'enregistrement</button>
-            <button id="stopRecog" style="background:#2E3A52; border:none; border-radius:30px; padding:8px 20px; color:white">⏹️ Arrêter</button>
-            <span id="status" style="color:#A8B4CC">En attente...</span>
-        </div>
-        <div style="margin-top:12px; font-size:0.8rem; color:#6B7A99">
-            🌐 Utilise Chrome/Edge – Parlez clairement en français (ex: "varroa deux virgule cinq pourcent, neuf cadres, reine vue")
-        </div>
-    </div>
-    <textarea id="voiceText" rows="3" placeholder="Le texte transcrit apparaîtra ici..." style="width:100%; background:#1A2030; border:1px solid #2E3A52; border-radius:8px; color:#F0F4FF; padding:10px; margin-top:8px"></textarea>
-    """, unsafe_allow_html=True)
-
-    # JavaScript pour la reconnaissance vocale
-    st.markdown("""
-    <script>
-    const startBtn = document.getElementById('startRecog');
-    const stopBtn = document.getElementById('stopRecog');
-    const statusSpan = document.getElementById('status');
-    const textArea = document.getElementById('voiceText');
-    let recognition = null;
-
-    if ('webkitSpeechRecognition' in window) {
-        recognition = new webkitSpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = false;
-        recognition.lang = 'fr-FR';
-
-        recognition.onstart = function() {
-            statusSpan.innerHTML = '🎙️ Écoute en cours... Parlez maintenant';
-            statusSpan.style.color = '#F5A623';
-        };
-        recognition.onend = function() {
-            statusSpan.innerHTML = '✅ Enregistrement terminé';
-            statusSpan.style.color = '#6EE7B7';
-        };
-        recognition.onresult = function(event) {
-            const transcript = event.results[0][0].transcript;
-            textArea.value = transcript;
-            statusSpan.innerHTML = '✅ Texte capturé';
-        };
-        recognition.onerror = function(event) {
-            statusSpan.innerHTML = '❌ Erreur: ' + event.error;
-            statusSpan.style.color = '#F87171';
-        };
-    } else {
-        statusSpan.innerHTML = '❌ Reconnaissance vocale non supportée par ce navigateur. Utilisez Chrome/Edge.';
-    }
-
-    startBtn.onclick = function() {
-        if (recognition) {
-            recognition.start();
-        } else {
-            alert('Reconnaissance vocale non disponible');
-        }
-    };
-    stopBtn.onclick = function() {
-        if (recognition) {
-            recognition.stop();
-        }
-    };
-    </script>
-    """, unsafe_allow_html=True)
-
-    # Champ pour saisie manuelle alternative
-    texte_manuel = st.text_area("📝 Ou saisissez/collez le texte manuellement :", height=100,
-                                 placeholder="varroa deux virgule cinq pourcent, neuf cadres, reine vue, comportement calme, poids vingt-huit kilos")
-    
-    # Zone de texte qui sera utilisée pour l'analyse
-    texte_a_analyser = st.text_area("🔍 Texte à analyser par l'IA (pré-rempli automatiquement)",
-                                     height=120, key="voice_text_to_analyze")
-    
-    # Récupérer la transcription vocale via un petit hack : on utilise un callback JS vers un champ Streamlit ?
-    # On ajoute un bouton pour rafraîchir depuis le textarea HTML
-    if st.button("📋 Récupérer le texte depuis le micro", use_container_width=True):
-        st.info("Cliquez sur le bouton ci-dessous après avoir dicté pour mettre à jour le champ.")
-    
-    # Bouton d'extraction IA
-    col_btn1, col_btn2 = st.columns(2)
-    with col_btn1:
-        if st.button("🤖 Extraire les données (IA)", use_container_width=True, disabled=not ia_active):
-            texte_source = texte_manuel if texte_manuel.strip() else st.session_state.get("voice_text_to_analyze", "")
-            if not texte_source.strip():
-                st.warning("Veuillez dicter ou saisir du texte.")
-            else:
-                with st.spinner("Extraction des données par l'IA..."):
-                    result = extraire_inspection_ia(texte_source)
-                if "error" not in result:
-                    # Pré-remplir les champs du formulaire via session_state
-                    st.session_state['vocal_varroa'] = result.get('varroa_pct', 1.0)
-                    st.session_state['vocal_cadres'] = result.get('nb_cadres', 10)
-                    st.session_state['vocal_reine'] = result.get('reine_vue', True)
-                    st.session_state['vocal_comportement'] = result.get('comportement', 'calme')
-                    st.session_state['vocal_poids'] = result.get('poids_kg', 25.0)
-                    st.session_state['vocal_notes'] = result.get('notes', '')
-                    _vex_ok = {"fr": "✅ Données extraites. Vérifiez et enregistrez l'inspection ci-dessous.",
-                               "en": "✅ Data extracted. Review and save the inspection below.",
-                               "ar": "✅ تم استخراج البيانات. راجع وسجّل التفتيش أدناه."}
-                    st.success(_vex_ok.get(get_lang(), _vex_ok["fr"]))
-                else:
-                    st.error(f"Erreur IA : {result.get('error')}")
-
-    # Formulaire d'inspection pré-rempli
-    with st.form("inspect_vocal_form"):
-        st.markdown("### 📋 Inspection à enregistrer")
-        cola, colb, colc = st.columns(3)
-        varroa = cola.number_input("Varroa (%)", 0.0, 20.0, 
-                                   value=st.session_state.get('vocal_varroa', 1.0), step=0.1)
-        cadres = colb.number_input("Nb cadres", 0, 20, 
-                                   value=st.session_state.get('vocal_cadres', 10))
-        poids = colc.number_input("Poids (kg)", 0.0, 80.0,
-                                  value=st.session_state.get('vocal_poids', 25.0), step=0.1)
-        col_d, col_e = st.columns(2)
-        reine = col_d.checkbox("Reine vue", value=st.session_state.get('vocal_reine', True))
-        comportement = col_e.selectbox("Comportement", ["calme", "nerveuse", "agressive", "très calme"],
-                                       index=["calme","nerveuse","agressive","très calme"].index(st.session_state.get('vocal_comportement','calme')))
-        notes = st.text_area("Notes", value=st.session_state.get('vocal_notes', ''))
-        submitted = st.form_submit_button("✅ Enregistrer l'inspection")
-
-    if submitted:
-        rid = opts[ruche_sel]
-        conn.execute("""
-            INSERT INTO inspections (ruche_id, date_inspection, poids_kg, nb_cadres, varroa_pct, reine_vue, comportement, notes)
-            VALUES (?,?,?,?,?,?,?,?)
-        """, (rid, str(date_insp), poids, cadres, varroa, int(reine), comportement, notes))
-        # Enregistrer aussi dans inspections_vocales
-        conn.execute("""
-            INSERT INTO inspections_vocales (ruche_id, date_inspection, texte_original, varroa_pct, nb_cadres, reine_vue, comportement, poids_kg, notes)
-            VALUES (?,?,?,?,?,?,?,?,?)
-        """, (rid, str(date_insp), texte_manuel or st.session_state.get('voice_text_to_analyze',''), varroa, cadres, int(reine), comportement, poids, notes))
-        conn.commit()
-        log_action("Inspection vocale", f"Ruche {ruche_sel} — varroa {varroa}%")
-        _v_ok = {"fr": "✅ Inspection enregistrée (source vocale).",
-                 "en": "✅ Inspection saved (voice source).",
-                 "ar": "✅ تم حفظ التفتيش (مصدر صوتي)."}
-        st.success(_v_ok.get(get_lang(), _v_ok["fr"]))
-        st.rerun()
-
-    # Historique des inspections vocales
-    with st.expander("📜 Historique des inspections vocales"):
-        df_hist = pd.read_sql("""
-            SELECT iv.id, r.nom, iv.date_inspection, iv.varroa_pct, iv.nb_cadres, iv.reine_vue, iv.comportement, iv.notes
-            FROM inspections_vocales iv
-            JOIN ruches r ON r.id = iv.ruche_id
-            ORDER BY iv.date_inspection DESC LIMIT 20
-        """, conn)
-        if not df_hist.empty:
-            st.dataframe(df_hist, use_container_width=True, hide_index=True)
-        else:
-            st.info(T("no_insp_vocale"))
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : SCANNER DE CADRE IA (messages trilingues)
-# ════════════════════════════════════════════════════════════════════════════
-def page_scanner_cadre():
-    st.markdown(T("scanner_title"))
-    st.markdown("Téléchargez une photo d'un cadre de couvain. L'IA analysera les maladies, comptera les abeilles et détectera la reine.")
-
-    ia_active = widget_cle_api()
-    conn = get_db()
-    ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-    opts = {r[1]: r[0] for r in ruches}
-    ruche_sel = st.selectbox("Ruche concernée", opts.keys())
-
-    img_file = st.file_uploader("📷 Photo du cadre (JPEG/PNG)", type=["jpg","jpeg","png"], key="scan_cadre")
-    if img_file:
-        st.image(img_file, caption="Cadre à analyser", use_column_width=True)
-        if st.button("🔬 Lancer l'analyse IA", use_container_width=True, disabled=not ia_active):
-            with st.spinner("Analyse en cours par l'IA (vision)..."):
-                img_bytes = img_file.read()
-                result = analyser_cadre_ia(img_bytes)
-            if "error" not in result:
-                _sc_ok = {"fr": "✅ Analyse terminée", "en": "✅ Analysis complete", "ar": "✅ اكتمل التحليل"}
-                st.success(_sc_ok.get(get_lang(), _sc_ok["fr"]))
-                col1, col2 = st.columns(2)
-                col1.metric("🐝 Abeilles détectées", result.get("nb_abeilles", "N/A"))
-                col2.metric("👑 Reine visible", "✅ Oui" if result.get("reine_detectee") else "❌ Non")
-                col3, col4 = st.columns(2)
-                col3.metric("🕷️ Varroa visible", "✅ Oui" if result.get("varroa_visible") else "❌ Non")
-                col4.metric("📊 Couvain sain", f"{result.get('couvain_sain_pct', 0)}%")
-                maladies = result.get("maladies_detectees", [])
-                if maladies and "aucune" not in maladies:
-                    st.error(f"⚠️ Maladies suspectées : {', '.join(maladies)}")
-                else:
-                    _sd_ok = {"fr": "✅ Aucune maladie détectée", "en": "✅ No diseases detected", "ar": "✅ لم يُكتشف أي مرض"}
-                    st.success(_sd_ok.get(get_lang(), _sd_ok["fr"]))
-                st.info(f"💡 Recommandation : {result.get('recommandations', 'Aucune')}")
-                st.caption(f"Commentaire : {result.get('commentaire', '')}")
-
-                # Sauvegarde
-                import base64
-                b64 = base64.b64encode(img_bytes).decode()
-                rid = opts[ruche_sel]
-                conn.execute("""
-                    INSERT INTO analyses_cadre (ruche_id, date_analyse, image_base64, nb_abeilles, reine_detectee,
-                                                maladies_detectees, varroa_visible, couvain_sain_pct, recommandations, ia_reponse)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
-                """, (rid, str(datetime.date.today()), b64, result.get("nb_abeilles"), int(result.get("reine_detectee", False)),
-                      json.dumps(maladies), int(result.get("varroa_visible", False)), result.get("couvain_sain_pct", 0),
-                      result.get("recommandations", ""), json.dumps(result)))
-                conn.commit()
-                log_action("Analyse cadre IA", f"Ruche {ruche_sel} - {result.get('nb_abeilles')} abeilles")
-            else:
-                st.error(f"Erreur IA : {result.get('error')}")
-
-    # Historique des analyses
-    with st.expander("📜 Historique des analyses de cadre"):
-        df_hist = pd.read_sql("""
-            SELECT ac.id, r.nom, ac.date_analyse, ac.nb_abeilles, ac.reine_detectee, ac.maladies_detectees, ac.recommandations
-            FROM analyses_cadre ac
-            JOIN ruches r ON r.id = ac.ruche_id
-            ORDER BY ac.date_analyse DESC LIMIT 20
-        """, conn)
-        if not df_hist.empty:
-            st.dataframe(df_hist, use_container_width=True, hide_index=True)
-        else:
-            st.info(T("no_analyse_cadre"))
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : PRÉDICTION DE TRANSHUMANCE
-# ════════════════════════════════════════════════════════════════════════════
-def page_transhumance():
-    st.markdown(T("transhu_title"))
-    st.markdown("Obtenez une analyse détaillée : flore, météo, risques, recommandations pour une transhumance réussie.")
-
-    ia_active = widget_cle_api()
-    conn = get_db()
-
-    # Récupération des ruches
-    ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-    opts = {r[1]: r[0] for r in ruches}
-    ruche_sel = st.selectbox("Ruche à transhumer", opts.keys())
-
-    # Période souhaitée
-    st.markdown("#### 📅 Période de transhumance souhaitée")
-    periode_options = ["Printemps (Mars-Mai)", "Été (Juin-Août)", "Automne (Sep-Nov)", "Hiver (Déc-Fév)", "Personnalisée"]
-    periode_choisie = st.selectbox("Sélectionnez la période", periode_options, index=0)
-    
-    if periode_choisie == "Personnalisée":
-        col_p1, col_p2 = st.columns(2)
-        mois_debut = col_p1.selectbox("Mois de début", ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"], index=2)
-        mois_fin = col_p2.selectbox("Mois de fin", ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"], index=4)
-        periode_souhaitee = f"{mois_debut} - {mois_fin}"
-    else:
-        periode_souhaitee = periode_choisie
-
-    # Recherche de ville
-    st.markdown("#### 🗺️ Zone cible")
-    col_search1, col_search2 = st.columns([3,1])
-    ville = col_search1.text_input("Nom de la ville/région", placeholder="Ex: Bejaia, Khenchela, El Tarf, Tlemcen...")
-    if col_search2.button("📍 Centrer", use_container_width=True) and ville:
-        lat, lon = geocode_ville(ville)
-        if lat and lon:
-            st.session_state["transhumance_center"] = (lat, lon)
-            st.success(f"Centré sur {ville} ({lat:.4f}, {lon:.4f})")
-        else:
-            st.error("Ville non trouvée")
-
-    center = st.session_state.get("transhumance_center", (34.88, 1.32))
-    
-    # Carte satellite
+    if df.empty:
+        st.info("Aucune zone.")
+        return
     if FOLIUM_OK:
-        m = folium.Map(location=center, zoom_start=12, 
-                       tiles="https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", 
-                       attr="Google Satellite")
-        m.add_child(folium.LatLngPopup())
-        folium.Marker(location=center, popup="Zone cible", icon=folium.Icon(color="green")).add_to(m)
-        st_folium(m, width="100%", height=400, key="transhumance_map")
-    else:
-        st.warning("Folium non installé.")
+        m = folium.Map(location=[df["latitude"].mean(), df["longitude"].mean()], zoom_start=11)
+        for _, z in df.iterrows():
+            color = "green" if z["potentiel"] == "élevé" else ("orange" if z["potentiel"] == "modéré" else "red")
+            folium.Marker([z["latitude"], z["longitude"]],
+                          popup=f"{z['nom']} — {z['flore_principale']}",
+                          icon=folium.Icon(color=color)).add_to(m)
+        st_folium(m, width=900, height=500)
+    st.dataframe(df, use_container_width=True, hide_index=True)
 
-    col_lat, col_lon = st.columns(2)
-    lat_cible = col_lat.number_input("Latitude cible", -90.0, 90.0, center[0], format="%.5f")
-    lon_cible = col_lon.number_input("Longitude cible", -180.0, 180.0, center[1], format="%.5f")
-
-    # Bouton de prédiction
-    if st.button("🔮 Prédiction détaillée (IA)", use_container_width=True, disabled=not ia_active):
-        # Reverse geocoding
-        lieu_nom = ""
-        try:
-            url = f"https://nominatim.openstreetmap.org/reverse?lat={lat_cible}&lon={lon_cible}&format=json"
-            req = urllib.request.Request(url, headers={"User-Agent": "ApiTrackPro/3.0"})
-            with urllib.request.urlopen(req, timeout=5) as r:
-                data = json.loads(r.read())
-                lieu_nom = data.get("display_name", f"{lat_cible:.4f}, {lon_cible:.4f}")
-        except:
-            lieu_nom = f"{lat_cible:.4f}, {lon_cible:.4f}"
-
-        with st.spinner(f"Analyse approfondie pour la période {periode_souhaitee}... (15-30 secondes)"):
-            result = predire_transhumance_ia(lat_cible, lon_cible, lieu_nom, periode_souhaitee)
-
-        if "error" not in result and isinstance(result, dict):
-            st.balloons()
-            st.success(f"✅ Analyse générée pour la période {periode_souhaitee}")
-
-            # 1. Résumé
-            st.markdown("### 📍 Synthèse de la zone")
-            st.info(result.get("resume_zone", "Aucune description disponible"))
-
-            # 2. Potentiel
-            col1, col2, col3 = st.columns(3)
-            col1.metric("🌻 Potentiel miel", result.get("potentiel_miel", "N/A").capitalize())
-            col2.metric("📅 Départ optimal", result.get("periode_optimale_depart", "N/A"))
-            col3.metric("🔄 Retour optimal", result.get("periode_optimale_retour", "N/A"))
-            st.metric("⏱️ Durée de séjour conseillée", f"{result.get('duree_sejour_jours', 'N/A')} jours")
-
-            # 3. Plantes en fleur pendant la période souhaitée
-            st.markdown(f"### 🌸 Plantes en fleur pendant {periode_souhaitee}")
-            plantes_periode = result.get("plantes_en_fleur_periode", [])
-            if plantes_periode:
-                st.markdown(", ".join([f"**{p}**" for p in plantes_periode]))
-            else:
-                st.info("Aucune information spécifique pour cette période")
-
-            # 4. Flore détaillée
-            st.markdown("### 🌿 Flore mellifère détaillée")
-            flore_list = result.get("flore_detaillee", [])
-            if flore_list:
-                df_flore = pd.DataFrame(flore_list)
-                # Ajout d'icônes
-                df_flore["🌼 Type"] = df_flore["type"].apply(lambda x: "🍯 Nectar" if x=="nectar" else ("🌾 Pollen" if x=="pollen" else "🍯+🌾 Mixte" if "nectar+pollen" in x else "🍬 Miellat"))
-                df_flore["📊 Abondance"] = df_flore["abondance"]
-                df_flore["📅 Floraison"] = df_flore["periode_floraison"]
-                df_flore["⭐ Potentiel"] = df_flore["potentiel_mellifere"]
-                df_flore["🌸 Fleurit à la période"] = df_flore["fleurit_pendant_periode"].apply(lambda x: "✅ Oui" if x else "❌ Non")
-                st.dataframe(df_flore[["espece", "🌼 Type", "📊 Abondance", "📅 Floraison", "⭐ Potentiel", "🌸 Fleurit à la période"]], 
-                             use_container_width=True, hide_index=True)
-                st.markdown(f"**🌳 Flore dominante :** {result.get('flore_dominante', 'Non spécifiée')}")
-            else:
-                st.warning("Aucune donnée floristique détaillée")
-
-            # 5. Météo
-            meteo = result.get("meteo_moyenne", {})
-            if meteo:
-                st.markdown("### ☀️ Climat annuel")
-                col_m1, col_m2, col_m3 = st.columns(3)
-                col_m1.metric("🌡️ Printemps", meteo.get("temp_printemps_c", "N/A") + " °C")
-                col_m2.metric("☀️ Été", meteo.get("temp_ete_c", "N/A") + " °C")
-                col_m3.metric("🍂 Automne", meteo.get("temp_automne_c", "N/A") + " °C")
-                st.metric("💧 Pluviométrie annuelle", f"{meteo.get('pluie_annuelle_mm', 'N/A')} mm")
-                st.metric("☀️ Ensoleillement", f"{meteo.get('ensoleillement_heures', 'N/A')} h/an")
-                st.caption(f"🌬️ Vents dominants : {meteo.get('vent_dominant', 'N/A')}")
-
-            # Météo pendant la période
-            meteo_periode = result.get("meteo_pendant_periode", {})
-            if meteo_periode:
-                st.markdown(f"### 🌡️ Météo pendant {periode_souhaitee}")
-                col_p1, col_p2, col_p3 = st.columns(3)
-                col_p1.metric("Température moyenne", meteo_periode.get("temperature_moyenne_c", "N/A") + " °C")
-                col_p2.metric("Précipitations", f"{meteo_periode.get('precipitations_mm', 'N/A')} mm")
-                col_p3.metric("Risque gel", "⚠️ Oui" if meteo_periode.get("risque_gel") == "oui" else "✅ Non")
-                st.caption(f"Risque sécheresse : {'⚠️ Oui' if meteo_periode.get('risque_secheresse') == 'oui' else '✅ Non'}")
-
-            # 6. Ressources et accès
-            st.markdown("### 💧 Infrastructures et environnement")
-            col_r1, col_r2, col_r3 = st.columns(3)
-            col_r1.metric("💦 Eau", result.get("ressources_eau", "Non précisé"))
-            col_r2.metric("🚜 Accès ruches", result.get("acces_ruches", "Non précisé"))
-            col_r3.metric("🐝 Concurrence", result.get("concurrence_apicole", "Non précisée"))
-
-            # 7. Risques
-            risques = result.get("risques", [])
-            if risques:
-                st.markdown("### ⚠️ Risques identifiés")
-                for r in risques:
-                    st.warning(f"• {r}")
-
-            # 8. Recommandations
-            recommandations = result.get("recommandations", [])
-            if recommandations:
-                st.markdown("### 💡 Recommandations pour la transhumance")
-                for rec in recommandations:
-                    st.success(f"✅ {rec}")
-
-            # Sauvegarde
-            conn.execute("""
-                INSERT INTO transhumances (ruche_id, latitude_dest, longitude_dest, lieu_dest, potentiel_miel, recommandation_ia)
-                VALUES (?,?,?,?,?,?)
-            """, (opts[ruche_sel], lat_cible, lon_cible, lieu_nom, result.get("potentiel_miel"), json.dumps(result, ensure_ascii=False)))
-            conn.commit()
-            log_action("Prédiction transhumance détaillée", f"Ruche {ruche_sel} vers {lieu_nom} - période {periode_souhaitee}")
-
-            # Export JSON
-            st.download_button(
-                "⬇️ Exporter l'analyse (JSON)",
-                data=json.dumps(result, indent=2, ensure_ascii=False),
-                file_name=f"transhumance_{lieu_nom[:30]}_{periode_souhaitee.replace(' ','_')}.json",
-                mime="application/json"
-            )
-
-        else:
-            st.error(f"Erreur IA : {result.get('error', 'Réponse invalide')}")
-
-    # Historique
-    with st.expander("📋 Historique des transhumances planifiées"):
-        df_hist = pd.read_sql("""
-            SELECT t.id, r.nom, t.lieu_dest, t.potentiel_miel, t.date_depart, t.date_retour, t.statut, t.created_at
-            FROM transhumances t
-            JOIN ruches r ON r.id = t.ruche_id
-            ORDER BY t.created_at DESC LIMIT 20
-        """, conn)
-        if not df_hist.empty:
-            st.dataframe(df_hist, use_container_width=True, hide_index=True)
-        else:
-            st.info(T("no_transhu"))
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : PEDIGREE & SÉLECTION
-# ════════════════════════════════════════════════════════════════════════════
-def page_pedigree():
-    st.markdown(T("pedigree_title"))
-    conn = get_db()
-
-    tab1, tab2, tab3 = st.tabs([T("tab_reines"), T("tab_add_reine"), T("tab_arbre")])
-
-    with tab1:
-        df_reines = pd.read_sql("""
-            SELECT r.id, r.nom, ru.nom as ruche, r.race, r.date_naissance, r.qualite,
-                   (SELECT nom FROM reines WHERE id = r.mere_id) as mere,
-                   (SELECT nom FROM reines WHERE id = r.pere_id) as pere,
-                   r.notes
-            FROM reines r
-            LEFT JOIN ruches ru ON ru.id = r.ruche_id
-            ORDER BY r.date_naissance DESC
-        """, conn)
-        if not df_reines.empty:
-            st.dataframe(df_reines, use_container_width=True, hide_index=True)
-            csv = df_reines.to_csv(index=False).encode()
-            st.download_button(T("export_csv"), csv, "reines.csv", "text/csv")
-        else:
-            st.info(T("no_reine"))
-
-    with tab2:
-        ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-        ruche_opts = {r[1]: r[0] for r in ruches}
-        reines_list = conn.execute("SELECT id, nom FROM reines").fetchall()
-        reine_opts = {r[1]: r[0] for r in reines_list}
-        reine_opts["(Inconnue)"] = None
-
-        with st.form("add_reine"):
-            st.markdown(T("nouvelle_reine"))
-            col1, col2 = st.columns(2)
-            nom = col1.text_input(T("nom_reine"))
-            ruche = col2.selectbox(T("ruche_associee"), ruche_opts.keys())
-            col3, col4 = st.columns(2)
-            race = col3.selectbox("Race", ["intermissa", "sahariensis", "ligustica", "carnica", "hybride"])
-            date_naiss = col4.date_input(T("date_naissance"), datetime.date.today())
-            col5, col6 = st.columns(2)
-            mere = col5.selectbox(T("mere"), reine_opts.keys())
-            pere = col6.selectbox(T("pere"), reine_opts.keys())
-            qualite = st.selectbox("Qualité", ["standard", "reproductrice", "élite", "à réformer"])
-            notes = st.text_area(T("notes_perf"))
-            submitted = st.form_submit_button(T("btn_save_reine"))
-
-        if submitted and nom:
-            rid = ruche_opts[ruche]
-            mere_id = reine_opts.get(mere) if mere != "(Inconnue)" else None
-            pere_id = reine_opts.get(pere) if pere != "(Inconnue)" else None
-            conn.execute("""
-                INSERT INTO reines (nom, ruche_id, mere_id, pere_id, date_naissance, race, qualite, notes)
-                VALUES (?,?,?,?,?,?,?,?)
-            """, (nom, rid, mere_id, pere_id, str(date_naiss), race, qualite, notes))
-            conn.commit()
-            log_action("Reine ajoutée", f"{nom} (ruche {ruche})")
-            st.success(T("success_reine").format(nom))
-            st.rerun()
-
-    with tab3:
-        st.markdown(T("arbre_titre"))
-        # Requête récursive pour afficher l'arbre (limité à 3 générations)
-        arbre = conn.execute("""
-            WITH RECURSIVE arbre(id, nom, mere_id, pere_id, niveau, chemin) AS (
-                SELECT id, nom, mere_id, pere_id, 0, nom FROM reines WHERE mere_id IS NULL AND pere_id IS NULL
-                UNION ALL
-                SELECT r.id, r.nom, r.mere_id, r.pere_id, a.niveau+1, a.chemin || ' → ' || r.nom
-                FROM reines r
-                JOIN arbre a ON (r.mere_id = a.id OR r.pere_id = a.id)
-                WHERE a.niveau < 4
-            )
-            SELECT * FROM arbre ORDER BY niveau, nom
-        """).fetchall()
-        if arbre:
-            for a in arbre:
-                st.markdown(f"{'  ' * a[4]}🐝 {a[1]} (niv.{a[4]})")
-        else:
-            st.info(T("no_genealogie"))
-
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : MÉTÉO & MIELLÉE (inchangée)
-# ════════════════════════════════════════════════════════════════════════════
-def page_meteo():
-    st.markdown(T("meteo_title"))
-    localisation = get_setting("localisation", "Tlemcen")
-    st.markdown(f"<p style='color:#A8B4CC'>Données simulées · {localisation}</p>", unsafe_allow_html=True)
-
-    today = datetime.date.today()
-    previsions = [
-        {"jour": (today + datetime.timedelta(days=i)).strftime("%a %d/%m"), "temp": t, "icon": ic, "butinage": b, "pluie": p}
-        for i, (t, ic, b, p) in enumerate([
-            (22, "☀️", "Élevé", 0),
-            (19, "⛅", "Élevé", 5),
-            (21, "🌤️", "Élevé", 10),
-            (14, "🌧️", "Faible", 80),
-            (17, "⛅", "Moyen", 30),
-            (24, "☀️", "Élevé", 0),
-            (26, "☀️", "Élevé", 0),
-        ])
-    ]
-
-    cols = st.columns(7)
-    couleur_butinage = {"Élevé": "#2E7D32", "Moyen": "#F57F17", "Faible": "#C62828"}
-    bg_butinage = {"Élevé": "#E8F5E9", "Moyen": "#FFF8E1", "Faible": "#FFEBEE"}
-
-    for col, p in zip(cols, previsions):
-        with col:
-            st.markdown(f"""
-            <div style='background:#1E2535;border:1px solid #2E3A52;border-radius:8px;padding:10px 6px;text-align:center'>
-                <div style='font-size:.65rem;text-transform:uppercase;letter-spacing:.06em;color:#A8B4CC;font-weight:500'>{p['jour']}</div>
-                <div style='font-size:1.4rem;margin:4px 0'>{p['icon']}</div>
-                <div style='font-size:.85rem;font-weight:500;color:#F0F4FF'>{p['temp']}°C</div>
-                <div style='font-size:.65rem;margin-top:4px;padding:2px 4px;border-radius:4px;
-                    background:{bg_butinage[p["butinage"]]};color:{couleur_butinage[p["butinage"]]}'>{p['butinage']}</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown("### 📈 Indice de butinage prévisionnel")
-        df_but = pd.DataFrame(previsions)
-        indice = {"Élevé": 90, "Moyen": 55, "Faible": 15}
-        df_but["indice"] = df_but["butinage"].map(indice)
-        fig = px.bar(df_but, x="jour", y="indice", template="plotly_white",
-                     color_discrete_sequence=["#C8820A"])
-        fig.update_layout(height=220, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                          margin=dict(t=0,b=0,l=0,r=0), yaxis=dict(range=[0,100]))
-        st.plotly_chart(fig, use_container_width=True)
-
-    with col2:
-        st.markdown("### 💡 Conseils de la semaine")
-        st.success("☀️ **Lundi–Jeudi** : Conditions excellentes. Prioriser inspections et pose de hausses sur R01, R02, R04.")
-        st.warning("🌧️ **Vendredi** : Pluie prévue. Éviter toute intervention. Vérifier fermetures.")
-        st.info("🍯 **Dimanche–Lundi** : Pic de miellée jujubier prévu. Planifier la récolte en début de semaine prochaine.")
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : GÉNÉTIQUE & SÉLECTION (inchangée)
-# ════════════════════════════════════════════════════════════════════════════
-def page_genetique():
-    st.markdown(T("genetique_title"))
-    conn = get_db()
-
-    df = pd.read_sql("""
-        SELECT r.nom, r.race,
-               COALESCE(AVG(i.varroa_pct), 0) as varroa_moy,
-               COALESCE(AVG(i.nb_cadres), 0) as cadres_moy,
-               COALESCE(SUM(rec.quantite_kg), 0) as production_totale,
-               COUNT(i.id) as nb_inspections
-        FROM ruches r
-        LEFT JOIN inspections i ON i.ruche_id = r.id
-        LEFT JOIN recoltes rec ON rec.ruche_id = r.id AND rec.type_produit='miel'
-        WHERE r.statut='actif'
-        GROUP BY r.id, r.nom, r.race
-        ORDER BY production_totale DESC
-    """, conn)
-
-    if not df.empty:
-        df["VSH_score"] = df["varroa_moy"].apply(lambda v: max(0, min(100, 100 - v * 20)))
-        df["Score global"] = (
-            df["production_totale"].rank(pct=True) * 40 +
-            df["VSH_score"].rank(pct=True) * 35 +
-            (1 - df["varroa_moy"].rank(pct=True)) * 25
-        ).round(1)
-
-        st.markdown("### 🏆 Top 3 candidates élevage")
-        top3 = df.nlargest(3, "Score global")
-        for i, (_, row) in enumerate(top3.iterrows()):
-            medal = ["🥇", "🥈", "🥉"][i]
-            st.success(f"{medal} **{row['nom']}** ({row['race']}) — Score : {row['Score global']:.1f}/100 · VSH {row['VSH_score']:.0f}% · Production {row['production_totale']:.1f} kg")
-
-        st.markdown("### 📋 Registre complet")
-        df_display = df[["nom","race","varroa_moy","cadres_moy","production_totale","VSH_score","Score global"]].copy()
-        df_display.columns = ["Ruche","Race","Varroa moy%","Cadres moy","Production kg","VSH%","Score/100"]
-        df_display = df_display.round(2)
-        st.dataframe(df_display, use_container_width=True, hide_index=True)
-
-        st.markdown("### 🕸️ Profil de caractérisation")
-        ruche_sel = st.selectbox("Choisir une ruche", df["nom"].tolist())
-        row = df[df["nom"] == ruche_sel].iloc[0]
-        categories = ["Production", "VSH", "Douceur", "Économie hivernale", "Propolis"]
-        values = [
-            min(100, row["production_totale"] * 2),
-            row["VSH_score"],
-            max(0, 100 - row["varroa_moy"] * 15),
-            70, 60
-        ]
-        fig = go.Figure(go.Scatterpolar(
-            r=values + [values[0]], theta=categories + [categories[0]],
-            fill="toself", fillcolor="rgba(200,130,10,0.2)",
-            line_color="#C8820A"
-        ))
-        fig.update_layout(polar=dict(radialaxis=dict(range=[0,100])),
-                          height=350, paper_bgcolor="rgba(0,0,0,0)")
-        st.plotly_chart(fig, use_container_width=True)
-
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : FLORE MELLIFÈRE (inchangée)
-# ════════════════════════════════════════════════════════════════════════════
-def page_flore():
-    st.markdown(T("flore_title"))
-    flore_data = [
-        {"Espèce": "Romarin (Rosmarinus officinalis)", "Nectar": "⭐⭐⭐", "Pollen": "⭐⭐", "Propolis": "-", "Période": "Fév–Avr", "Potentiel": "Élevé"},
-        {"Espèce": "Jujubier (Ziziphus lotus)", "Nectar": "⭐⭐⭐⭐", "Pollen": "⭐⭐⭐", "Propolis": "-", "Période": "Avr–Juin", "Potentiel": "Exceptionnel"},
-        {"Espèce": "Chêne-liège (Quercus suber)", "Nectar": "⭐", "Pollen": "⭐⭐⭐⭐", "Propolis": "⭐⭐", "Période": "Avr–Mai", "Potentiel": "Élevé"},
-        {"Espèce": "Lavande (Lavandula stoechas)", "Nectar": "⭐⭐⭐", "Pollen": "⭐⭐", "Propolis": "-", "Période": "Mai–Juil", "Potentiel": "Élevé"},
-        {"Espèce": "Thym (Thymus algeriensis)", "Nectar": "⭐⭐⭐", "Pollen": "⭐⭐⭐", "Propolis": "⭐", "Période": "Mar–Juin", "Potentiel": "Élevé"},
-        {"Espèce": "Eucalyptus (E. globulus)", "Nectar": "⭐⭐⭐⭐", "Pollen": "⭐⭐", "Propolis": "⭐", "Période": "Été", "Potentiel": "Élevé"},
-        {"Espèce": "Caroube (Ceratonia siliqua)", "Nectar": "⭐⭐", "Pollen": "⭐⭐", "Propolis": "-", "Période": "Sep–Oct", "Potentiel": "Modéré"},
-    ]
-    df_flore = pd.DataFrame(flore_data)
-    st.dataframe(df_flore, use_container_width=True, hide_index=True)
-
-    st.markdown("### 📅 Calendrier de miellée")
-    mois = ["Jan","Fév","Mar","Avr","Mai","Juin","Juil","Aoû","Sep","Oct","Nov","Déc"]
-    esp = ["Romarin","Jujubier","Chêne-liège","Lavande","Thym","Eucalyptus","Caroube"]
-    activite = np.array([
-        [0,3,3,2,0,0,0,0,0,0,0,0],
-        [0,0,0,3,3,2,0,0,0,0,0,0],
-        [0,0,0,3,3,0,0,0,0,0,0,0],
-        [0,0,0,0,3,3,3,0,0,0,0,0],
-        [0,0,3,3,3,2,0,0,0,0,0,0],
-        [0,0,0,0,0,0,3,3,2,0,0,0],
-        [0,0,0,0,0,0,0,0,3,3,0,0],
-    ], dtype=float)
-
-    fig = px.imshow(activite, labels=dict(x="Mois", y="Espèce", color="Intensité"),
-                    x=mois, y=esp,
-                    color_continuous_scale=[[0,"#F5EDD8"],[0.5,"#F5C842"],[1,"#C8820A"]],
-                    template="plotly_white")
-    fig.update_layout(height=320, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                      margin=dict(t=10,b=10,l=0,r=0))
-    st.plotly_chart(fig, use_container_width=True)
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : ALERTES (inchangée)
-# ════════════════════════════════════════════════════════════════════════════
-def page_alertes():
-    st.markdown(T("alerte_title"))
-    conn = get_db()
-
-    df_crit = pd.read_sql("""
-        SELECT r.nom, i.varroa_pct, i.date_inspection, i.notes
-        FROM inspections i JOIN ruches r ON r.id=i.ruche_id
-        WHERE i.varroa_pct >= 3.0 AND i.date_inspection >= date('now','-7 days')
-        ORDER BY i.varroa_pct DESC
-    """, conn)
-    df_warn = pd.read_sql("""
-        SELECT r.nom, i.varroa_pct, i.date_inspection
-        FROM inspections i JOIN ruches r ON r.id=i.ruche_id
-        WHERE i.varroa_pct >= 2.0 AND i.varroa_pct < 3.0 AND i.date_inspection >= date('now','-7 days')
-        ORDER BY i.varroa_pct DESC
-    """, conn)
-    df_gr = pd.read_sql("""
-        SELECT r.nom, SUM(rec.quantite_kg) as total, MAX(rec.hda_pct) as hda
-        FROM recoltes rec JOIN ruches r ON r.id=rec.ruche_id
-        WHERE rec.type_produit='gelée royale'
-        GROUP BY r.nom HAVING total > 0.3
-    """, conn)
-
-    if not df_crit.empty:
-        st.markdown("### 🔴 Alertes critiques (Varroa ≥ 3%)")
-        for _, row in df_crit.iterrows():
-            st.error(f"🔴 **{row['nom']}** — Varroa **{row['varroa_pct']}%** le {row['date_inspection']} · Traitement immédiat requis !")
-
-    if not df_warn.empty:
-        st.markdown("### 🟡 Alertes attention (Varroa ≥ 2%)")
-        for _, row in df_warn.iterrows():
-            st.warning(f"🟡 **{row['nom']}** — Varroa **{row['varroa_pct']}%** le {row['date_inspection']} · Surveillance renforcée.")
-
-    if not df_gr.empty:
-        st.markdown("### 🟢 Excellentes productrices gelée royale")
-        for _, row in df_gr.iterrows():
-            hda_str = f" · 10-HDA {row['hda']:.1f}%" if row["hda"] else ""
-            st.success(f"🟢 **{row['nom']}** — {row['total']:.2f} kg gelée royale{hda_str} → Candidate élevage sélectif")
-
-    if df_crit.empty and df_warn.empty and df_gr.empty:
-        st.info("✅ Aucune alerte active en ce moment.")
-
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : JOURNAL (inchangée)
-# ════════════════════════════════════════════════════════════════════════════
-def page_journal():
-    st.markdown(T("journal_title"))
-    conn = get_db()
-    df = pd.read_sql("SELECT * FROM journal ORDER BY timestamp DESC LIMIT 100", conn)
-    conn.close()
-
-    if not df.empty:
-        csv = df.to_csv(index=False).encode("utf-8")
-        st.download_button(T("export_csv"), csv, "journal.csv", "text/csv")
-        st.dataframe(df, use_container_width=True, hide_index=True)
-    else:
-        st.info(T("journal_vide"))
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : ADMINISTRATION (messages trilingues)
-# ════════════════════════════════════════════════════════════════════════════
-def import_csv(table_name, df):
-    """Insère les lignes d'un DataFrame dans la table spécifiée (ignore les colonnes non existantes)."""
-    conn = get_db()
-    cursor = conn.cursor()
-    # Récupérer les colonnes existantes
-    cursor.execute(f"PRAGMA table_info({table_name})")
-    existing_columns = [col[1] for col in cursor.fetchall()]
-    # Filtrer les colonnes du DataFrame
-    df_import = df[[col for col in df.columns if col in existing_columns]]
-    # Insérer ligne par ligne
-    for _, row in df_import.iterrows():
-        placeholders = ",".join(["?"] * len(row))
-        cols = ",".join(row.index)
-        try:
-            cursor.execute(f"INSERT INTO {table_name} ({cols}) VALUES ({placeholders})", tuple(row))
-        except Exception as e:
-            st.warning(f"Erreur insertion ligne : {e}")
-    conn.commit()
-    conn.close()
-    st.success(f"✅ {len(df_import)} lignes importées dans {table_name}.")
 
 def page_admin():
     st.markdown(T("admin_title"))
-    conn = get_db()
-
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([T("tab_profil"), T("tab_ia"), T("tab_pwd"), T("tab_db"), T("tab_import")])
-
+    tab1, tab2, tab3, tab4 = st.tabs([T("tab_profil"), T("tab_ia"), T("tab_pwd"), T("tab_db")])
     with tab1:
-        rucher_nom = get_setting("rucher_nom", "Mon Rucher")
-        localisation = get_setting("localisation", "")
-        with st.form("settings_form"):
-            new_nom = st.text_input("Nom du rucher", rucher_nom)
-            new_loc = st.text_input("Localisation", localisation)
-            submitted = st.form_submit_button("💾 Sauvegarder")
-        if submitted:
-            conn.execute("INSERT OR REPLACE INTO settings VALUES ('rucher_nom',?)", (new_nom,))
-            conn.execute("INSERT OR REPLACE INTO settings VALUES ('localisation',?)", (new_loc,))
+        nom = st.text_input(T("nom_rucher"), value=get_setting("rucher_nom", ""))
+        loc = st.text_input(T("localisation_label"), value=get_setting("localisation", ""))
+        if st.button(T("btn_sauvegarder")):
+            conn = get_db()
+            conn.execute("INSERT OR REPLACE INTO settings VALUES ('rucher_nom',?)", (nom,))
+            conn.execute("INSERT OR REPLACE INTO settings VALUES ('localisation',?)", (loc,))
             conn.commit()
-            log_action("Paramètres modifiés", f"Nom: {new_nom}, Localisation: {new_loc}")
-            _as_ok = {"fr": "✅ Paramètres sauvegardés.", "en": "✅ Settings saved.", "ar": "✅ تم حفظ الإعدادات."}
-            st.success(_as_ok.get(get_lang(), _as_ok["fr"]))
-
+            conn.close()
+            st.success("✅ Sauvegardé.")
     with tab2:
-        st.markdown("### 🤖 Gestion des fournisseurs IA — Tous gratuits")
-        st.markdown("""
-        <div style='background:#0F1117;border:1px solid #C8820A;border-radius:8px;padding:14px;
-                    font-size:.84rem;color:#F0F4FF;margin-bottom:16px'>
-        <b>ApiTrack Pro supporte 10 fournisseurs IA 100% gratuits.</b>
-        Configurez une ou plusieurs clés — l'app utilisera le fournisseur actif sélectionné.
-        <b>Gemma, Groq, Mistral, OpenRouter</b> fonctionnent tous sans restriction Anthropic.
-        </div>
-        """, unsafe_allow_html=True)
-
-        rows = []
-        for pname, cfg in IA_PROVIDERS.items():
-            key = get_api_key_for_provider(pname)
-            rows.append({
-                "Fournisseur": pname,
-                "Modèle par défaut": cfg["default"],
-                "Quota gratuit": cfg["quota"],
-                "Vision": "✅" if cfg["vision"] else "❌",
-                "Statut": "✅ Configuré" if key else "❌ Manquant",
-            })
-        df_prov = pd.DataFrame(rows)
-        st.dataframe(df_prov, use_container_width=True, hide_index=True)
-
-        st.markdown("#### 🔑 Configurer les clés API")
-        prov_sel = st.selectbox("Fournisseur à configurer",
-                                 list(IA_PROVIDERS.keys()), key="admin_prov_sel")
-        cfg_sel = IA_PROVIDERS[prov_sel]
-        key_actuelle = get_api_key_for_provider(prov_sel)
-
-        st.markdown(f"""
-        <div style='font-size:.8rem;background:#0D2A1F;border:1px solid #1A5C3A;
-                    border-radius:6px;padding:10px;margin:8px 0'>
-        🔗 Obtenir la clé : <a href='{cfg_sel["url"]}' target='_blank'>{cfg_sel["url"]}</a><br>
-        📊 Quota : {cfg_sel['quota']}<br>
-        🖼️ Vision/Photo : {'✅ Supporté' if cfg_sel['vision'] else '❌ Texte uniquement'}
-        {f"<br>⚠️ {cfg_sel['note']}" if cfg_sel.get('note') else ""}
-        </div>
-        """, unsafe_allow_html=True)
-
-        with st.form(f"key_form_{prov_sel}"):
-            new_key = st.text_input(
-                f"Clé API pour {prov_sel.split('(')[0].strip()}",
-                value=key_actuelle, type="password",
-                placeholder=cfg_sel.get("prefix","") + "votre-clé-ici"
-            )
-            sel_model_admin = st.selectbox("Modèle à utiliser", cfg_sel["models"],
-                                            index=0, key="admin_model_sel")
-            col_a, col_b = st.columns(2)
-            save = col_a.form_submit_button("💾 Sauvegarder & Activer")
-            delete = col_b.form_submit_button("🗑️ Supprimer la clé")
-
-        if save:
-            conn = get_db()
-            if new_key.strip():
-                conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
-                             (cfg_sel["key"], new_key.strip()))
-            conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_provider',?)", (prov_sel,))
-            conn.execute("INSERT OR REPLACE INTO settings VALUES ('ia_model',?)", (sel_model_admin,))
-            conn.commit()
-            conn.close()
-            log_action("Fournisseur IA configuré", f"{prov_sel} / {sel_model_admin}")
-            _ai_ok = {"fr": f"✅ {prov_sel} activé — modèle {sel_model_admin}",
-                      "en": f"✅ {prov_sel} activated — model {sel_model_admin}",
-                      "ar": f"✅ تم تفعيل {prov_sel} — النموذج {sel_model_admin}"}
-            st.success(_ai_ok.get(get_lang(), _ai_ok["fr"]))
-            st.rerun()
-        if delete:
-            conn = get_db()
-            conn.execute("DELETE FROM settings WHERE key=?", (cfg_sel["key"],))
-            conn.commit()
-            conn.close()
-            st.success("✅ Clé supprimée.")
-            st.rerun()
-
-        if key_actuelle:
-            if st.button("🔬 Tester la connexion", key="admin_test_ia"):
-                with st.spinner("Test en cours..."):
-                    r = ia_call("Réponds uniquement : 'ApiTrack Pro IA OK'")
-                if r and "OK" in r:
-                    st.success(f"✅ {r.strip()}")
-                elif r:
-                    st.info(f"Réponse : {r[:300]}")
-                else:
-                    st.error("❌ Pas de réponse. Vérifiez la clé.")
-
+        widget_ia_selector()
     with tab3:
         with st.form("pwd_form"):
-            old_pwd = st.text_input("Mot de passe actuel", type="password")
             new_pwd = st.text_input("Nouveau mot de passe", type="password")
-            new_pwd2 = st.text_input("Confirmer le nouveau mot de passe", type="password")
-            submitted = st.form_submit_button("🔐 Changer le mot de passe")
-        if submitted:
-            user = check_login(st.session_state.username, old_pwd)
-            if not user:
-                st.error("Mot de passe actuel incorrect.")
-            elif new_pwd != new_pwd2:
-                st.error("Les nouveaux mots de passe ne correspondent pas.")
-            elif len(new_pwd) < 6:
-                st.error("Le mot de passe doit faire au moins 6 caractères.")
-            else:
-                new_hash = hashlib.sha256(new_pwd.encode()).hexdigest()
-                conn.execute("UPDATE users SET password_hash=? WHERE username=?",
-                             (new_hash, st.session_state.username))
-                conn.commit()
-                log_action("Changement mot de passe", "Mot de passe modifié avec succès")
-                _pw_ok = {"fr": "✅ Mot de passe modifié.", "en": "✅ Password changed.", "ar": "✅ تم تغيير كلمة المرور."}
-                st.success(_pw_ok.get(get_lang(), _pw_ok["fr"]))
-
+            if st.form_submit_button("🔐 Changer"):
+                if new_pwd:
+                    h = hashlib.sha256(new_pwd.encode()).hexdigest()
+                    conn = get_db()
+                    conn.execute("UPDATE users SET password_hash=? WHERE username=?",
+                                 (h, st.session_state.get("username", "admin")))
+                    conn.commit()
+                    conn.close()
+                    st.success("✅ Mot de passe mis à jour.")
     with tab4:
-        st.markdown("**Sauvegarde de la base**")
         if os.path.exists(DB_PATH):
             with open(DB_PATH, "rb") as f:
-                st.download_button("⬇️ Télécharger la base SQLite", f, "apitrack_backup.db", "application/octet-stream")
-
-        st.markdown("**Statistiques**")
-        tables = ["ruches", "inspections", "traitements", "recoltes", "morph_analyses", "zones", "journal"]
-        stats = {}
-        for t in tables:
-            n = conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-            stats[t] = n
-        df_stats = pd.DataFrame({"Table": stats.keys(), "Enregistrements": stats.values()})
-        st.dataframe(df_stats, use_container_width=True, hide_index=True)
-
-        version = get_setting("version", "3.0.0")
-        st.markdown(f"<div class='api-footer'>ApiTrack Pro v{version} · Streamlit · SQLite · © 2025</div>", unsafe_allow_html=True)
-
-    with tab5:
-        st.markdown("### 📂 Import de données depuis CSV")
-        st.markdown("""
-        <div style='background:#0F1117;border:1px solid #C8820A;border-radius:8px;padding:12px;margin-bottom:16px'>
-        ⚠️ Le fichier CSV doit contenir des colonnes exactement nommées comme dans la base de données.
-        Les colonnes manquantes seront ignorées. L'import est effectué ligne par ligne.
-        </div>
-        """, unsafe_allow_html=True)
-
-        table_choice = st.selectbox("Choisir la table cible", ["ruches", "inspections", "traitements", "recoltes", "morph_analyses", "zones"])
-        uploaded_file = st.file_uploader("Fichier CSV", type="csv", key="import_csv")
-        if uploaded_file is not None:
-            try:
-                df_import = pd.read_csv(uploaded_file)
-                st.write("Aperçu des données :")
-                st.dataframe(df_import.head())
-                if st.button("✅ Importer dans la base", use_container_width=True):
-                    import_csv(table_choice, df_import)
-            except Exception as e:
-                st.error(f"Erreur lecture CSV : {e}")
-
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# PAGE : ÉLEVAGE REINES & MÂLES (messages trilingues)
-# ════════════════════════════════════════════════════════════════════════════
-def get_niveau():
-    return st.session_state.get("niveau_user", "intermediaire")
-
-
-def niveau_badge():
-    niv = get_niveau()
-    colors = {"debutant": "#34D399", "intermediaire": "#F5A623", "expert": "#F87171"}
-    labels = {"debutant": T("niveau_debutant"), "intermediaire": T("niveau_intermediaire"), "expert": T("niveau_expert")}
-    c = colors.get(niv, "#F5A623")
-    l = labels.get(niv, niv)
-    return f"<span style='background:{c}22;color:{c};border:1px solid {c};border-radius:12px;padding:2px 10px;font-size:.75rem;font-weight:600'>{l}</span>"
-
-
-def aide_contextuelle(debutant_txt, intermediaire_txt, expert_txt):
-    niv = get_niveau()
-    if niv == "debutant" and debutant_txt:
-        st.info(f"💡 {debutant_txt}")
-    elif niv == "intermediaire" and intermediaire_txt:
-        st.info(f"🐝 {intermediaire_txt}")
-    elif niv == "expert" and expert_txt:
-        st.info(f"🔬 {expert_txt}")
+                st.download_button("💾 Télécharger la base", f.read(),
+                                    file_name=f"apitrack_backup_{datetime.date.today()}.db",
+                                    mime="application/octet-stream")
 
 
 def page_elevage_reines():
     st.markdown(T("elevage_title"))
-    st.markdown(niveau_badge(), unsafe_allow_html=True)
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    niv = get_niveau()
-    conn = get_db()
-    ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-    opts_ruches = {r[1]: r[0] for r in ruches}
-    if not opts_ruches:
-        _nr_warn = {"fr": "⚠️ Aucune ruche active. Ajoutez des ruches d'abord.",
-                    "en": "⚠️ No active hives. Add hives first.",
-                    "ar": "⚠️ لا توجد خلايا نشطة. أضف خلايا أولاً."}
-        st.warning(_nr_warn.get(get_lang(), _nr_warn["fr"]))
-        conn.close()
-        return
-
-    _tab_labels = {
-        "fr": ["👑 Élevage reines", "♂️ Élevage mâles", "🌳 Générations", "📊 Stats"],
-        "en": ["👑 Queen Rearing",  "♂️ Drone Rearing",  "🌳 Generations",   "📊 Stats"],
-        "ar": ["👑 تربية الملكات",   "♂️ تربية الذكور",   "🌳 الأجيال",       "📊 إحصاء"],
-    }
-    tab_labels = _tab_labels.get(get_lang(), _tab_labels["fr"])
-    tab1, tab2, tab3, tab4 = st.tabs(tab_labels)
-
-    # ── ONGLET 1 : ÉLEVAGE REINES ──────────────────────────────────────────
+    tab1, tab2, tab3 = st.tabs([T("tab_elevage_reines"), T("tab_elevage_males"), T("tab_cellules")])
     with tab1:
-        aide_contextuelle(
-            "L'élevage des reines consiste à produire de nouvelles reines à partir de larves sélectionnées. Commencez par choisir une ruche donneuse (la meilleure de votre rucher).",
-            "Choisissez votre méthode : Doolittle (greffage), Starter/Finisseur, ou nucléi. Le taux d'acceptation moyen est de 60-80%.",
-            "Optimisez la sélection sur critères : production, douceur, résistance Varroa (VSH), hygiène. Planifiez les croisements avec vos colonies de mâles sélectionnés."
-        )
-
-        col_form, col_list = st.columns([1, 1.5])
-
-        with col_form:
-            st.markdown("### ➕ Nouveau lot d'élevage")
-            with st.form("form_elevage_reine"):
-                nom_lot = st.text_input("Nom du lot*", placeholder="Ex: Lot-Mars-2025-Int")
-                
-                col_a, col_b = st.columns(2)
-                ruche_don = col_a.selectbox(T("ruche_donneuse"), list(opts_ruches.keys()), key="er_don")
-                ruche_elv = col_b.selectbox(T("ruche_eleveuse"), list(opts_ruches.keys()), key="er_elv")
-                
-                methodes = ["Doolittle (greffage)", "Miller", "Jenter/Cupularve", "Nicot", "Starter/Finisseur", "Naturelle (sauvage)"]
-                if niv == "debutant":
-                    methodes = ["Naturelle (sauvage)", "Jenter/Cupularve (kit)", "Miller"]
-                
-                methode = st.selectbox(T("methode_elevage"), methodes)
-                race = st.selectbox("Race", ["intermissa", "sahariensis", "ligustica", "carnica", "buckfast", "hybride"])
-                
-                col_c, col_d = st.columns(2)
-                date_greffe = col_c.date_input(T("date_greffe"), datetime.date.today())
-                nb_greffes = col_d.number_input(T("nb_cellules"), 1, 100, 10 if niv != "debutant" else 5)
-                
-                if niv in ["intermediaire", "expert"]:
-                    qualite = st.selectbox(T("qualite_reine"), ["standard", "sélectionnée", "élite", "championne"])
-                else:
-                    qualite = "standard"
-                
-                notes = st.text_area("Notes", height=60)
-                submitted = st.form_submit_button("✅ Créer le lot")
-
-            if submitted and nom_lot:
-                # Calcul date émergence automatique (16 jours après greffe)
-                date_em = date_greffe + datetime.timedelta(days=16)
-                date_op = date_greffe + datetime.timedelta(days=8)
-                conn.execute("""
-                    INSERT INTO elevage_reines (nom, ruche_donneuse_id, ruche_eleveuse_id, methode,
-                        date_greffe, date_operculee, date_emergence, nb_cellules_greffees, qualite, race, notes)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                """, (nom_lot, opts_ruches[ruche_don], opts_ruches[ruche_elv], methode,
-                      str(date_greffe), str(date_op), str(date_em), nb_greffes, qualite, race, notes))
-                conn.commit()
-                log_action("Élevage reine créé", f"Lot {nom_lot} — méthode {methode}")
-                _elv_ok = {"fr": f"✅ Lot '{nom_lot}' créé ! Émergence prévue : {date_em}",
-                           "en": f"✅ Batch '{nom_lot}' created! Expected emergence: {date_em}",
-                           "ar": f"✅ تم إنشاء الدفعة '{nom_lot}'! الخروج المتوقع: {date_em}"}
-                st.success(_elv_ok.get(get_lang(), _elv_ok["fr"]))
-                st.rerun()
-
-        with col_list:
-            st.markdown("### 📋 " + ("Lots en cours" if get_lang()=="fr" else "Current Batches" if get_lang()=="en" else "الدفعات الجارية"))
-            try:
-                df_lots = pd.read_sql("""
-                    SELECT er.id, er.nom, er.methode, er.race, er.date_greffe, er.date_emergence,
-                           er.nb_cellules_greffees, er.nb_cellules_acceptees, er.qualite, er.statut,
-                           rd.nom as ruche_donneuse, re.nom as ruche_eleveuse
-                    FROM elevage_reines er
-                    LEFT JOIN ruches rd ON rd.id = er.ruche_donneuse_id
-                    LEFT JOIN ruches re ON re.id = er.ruche_eleveuse_id
-                    ORDER BY er.date_greffe DESC
-                """, conn)
-            except Exception as e:
-                st.error(f"DB Error: {e}")
-                df_lots = pd.DataFrame()
-
-            if not df_lots.empty:
-                today_str = str(datetime.date.today())
-                for _, row in df_lots.iterrows():
-                    # Calcul du stade actuel
-                    stade = "🥚 Greffe"
-                    if row['date_greffe'] and row['date_greffe'] <= today_str:
-                        jours = (datetime.date.today() - datetime.date.fromisoformat(row['date_greffe'])).days
-                        if jours < 0: stade = "📅 Planifié"
-                        elif jours < 3: stade = "🥚 Larve greffée"
-                        elif jours < 8: stade = "🐛 Développement"
-                        elif jours < 16: stade = "🏠 Cellule operculée"
-                        else: stade = "✅ Émergence"
-                    
-                    taux = int(row['nb_cellules_acceptees'] / row['nb_cellules_greffees'] * 100) if row['nb_cellules_greffees'] > 0 else 0
-                    
-                    color = "#34D399" if stade == "✅ Émergence" else ("#F5A623" if "operculée" in stade else "#60A5FA")
-                    st.markdown(f"""
-                    <div style='background:#1E2535;border:1px solid #2E3A52;border-left:4px solid {color};
-                                border-radius:8px;padding:12px;margin-bottom:8px'>
-                        <div style='display:flex;justify-content:space-between;align-items:center'>
-                            <b style='color:#F5A623'>{row['nom']}</b>
-                            <span style='font-size:.7rem;background:{color}22;color:{color};border:1px solid {color};
-                                         border-radius:10px;padding:2px 8px'>{stade}</span>
-                        </div>
-                        <div style='font-size:.8rem;color:#A8B4CC;margin-top:6px'>
-                            🔬 {row['methode']} · 🐝 {row['race']} · 
-                            📅 Greffe: {row['date_greffe']} → Émergence: {row['date_emergence']}<br>
-                            🐝 Donneuse: {row['ruche_donneuse'] or '—'} · Éleveuse: {row['ruche_eleveuse'] or '—'}<br>
-                            📊 Greffées: {row['nb_cellules_greffees']} · Acceptées: {row['nb_cellules_acceptees']} · Taux: {taux}% · ⭐ {row['qualite']}
-                        </div>
-                    </div>
-                    """, unsafe_allow_html=True)
-                    
-                    # Mise à jour rapide du nombre d'acceptées
-                    with st.expander(f"✏️ Mettre à jour '{row['nom']}'"):
-                        col_u1, col_u2, col_u3 = st.columns(3)
-                        new_acc = col_u1.number_input("Cellules acceptées", 0, int(row['nb_cellules_greffees']), int(row['nb_cellules_acceptees']), key=f"acc_{row['id']}")
-                        new_stat = col_u2.selectbox("Statut", ["en_cours","terminé","échec"], key=f"stat_{row['id']}")
-                        if col_u3.button("💾 Mettre à jour", key=f"upd_{row['id']}"):
-                            conn.execute("UPDATE elevage_reines SET nb_cellules_acceptees=?, statut=? WHERE id=?",
-                                        (new_acc, new_stat, row['id']))
-                            conn.commit()
-                            st.rerun()
-            else:
-                st.info("Aucun lot enregistré." if get_lang()=="fr" else "No batches yet." if get_lang()=="en" else "لا توجد دفعات.")
-
-    # ── ONGLET 2 : ÉLEVAGE MÂLES ───────────────────────────────────────────
+        conn = get_db()
+        df = pd.read_sql_query("SELECT * FROM elevage_reines ORDER BY date_greffe DESC", conn)
+        conn.close()
+        if df.empty:
+            st.info("Aucun élevage enregistré.")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
     with tab2:
-        aide_contextuelle(
-            "Les mâles (faux-bourdons) sont essentiels pour l'insémination naturelle des reines. Une bonne colonie doit avoir des cadres de couvain de mâle sain.",
-            "Planifiez vos colonies de mâles 1 mois avant vos élevages de reines. Choisissez des colonies avec les meilleures performances.",
-            "L'insémination instrumentale permet un contrôle total de la génétique. Évaluez la qualité du sperme : mobilité, concentration, morphologie."
-        )
-
-        col_mf, col_ml = st.columns([1, 1.5])
-
-        with col_mf:
-            _add_drone = {"fr": "### ➕ Colonie de mâles", "en": "### ➕ Drone Colony", "ar": "### ➕ مستعمرة الذكور"}
-            st.markdown(_add_drone.get(get_lang(), _add_drone["fr"]))
-            with st.form("form_males"):
-                _drone_lbl = {"fr": "Ruche productrice de mâles", "en": "Drone-producing hive", "ar": "خلية إنتاج الذكور"}
-                ruche_m = st.selectbox(_drone_lbl.get(get_lang(), _drone_lbl["fr"]), list(opts_ruches.keys()), key="m_ruche")
-                race_m = st.selectbox("Race", ["intermissa", "sahariensis", "ligustica", "carnica", "buckfast", "hybride"])
-                _date_lbl = {"fr": "Date début", "en": "Start date", "ar": "تاريخ البدء"}
-                date_m = st.date_input(_date_lbl.get(get_lang(), _date_lbl["fr"]), datetime.date.today())
-                _frames_lbl = {"fr": "Nb cadres de mâles", "en": "Nb drone frames", "ar": "عدد أطر الذكور"}
-                nb_cadres_m = st.number_input(_frames_lbl.get(get_lang(), _frames_lbl["fr"]), 0, 10, 2)
-                
-                if niv == "expert":
-                    _sperme_lbl = {"fr": "Qualité sperme", "en": "Sperm quality", "ar": "جودة السائل المنوي"}
-                    qualite_sperme = st.selectbox(_sperme_lbl.get(get_lang(), _sperme_lbl["fr"]),
-                                                   ["non_évalué", "bonne", "excellente", "médiocre"])
-                else:
-                    qualite_sperme = "non_évalué"
-                
-                notes_m = st.text_area(T("notes"), height=60)
-                sub_m = st.form_submit_button("✅ " + ("Enregistrer" if get_lang()=="fr" else "Save" if get_lang()=="en" else "حفظ"))
-
-            if sub_m:
-                conn.execute("""
-                    INSERT INTO elevage_males (ruche_id, race, date_debut, nb_cadres_males, qualite_sperme, notes)
-                    VALUES (?,?,?,?,?,?)
-                """, (opts_ruches[ruche_m], race_m, str(date_m), nb_cadres_m, qualite_sperme, notes_m))
-                conn.commit()
-                log_action("Colonie mâles enregistrée", f"Ruche {ruche_m} — race {race_m}")
-                _m_ok = {"fr": "✅ Colonie de mâles enregistrée.",
-                         "en": "✅ Drone colony saved.",
-                         "ar": "✅ تم تسجيل مستعمرة الذكور."}
-                st.success(_m_ok.get(get_lang(), _m_ok["fr"]))
-                st.rerun()
-
-        with col_ml:
-            _drone_list_title = {"fr": "### 📋 Colonies de mâles", "en": "### 📋 Drone Colonies", "ar": "### 📋 مستعمرات الذكور"}
-            st.markdown(_drone_list_title.get(get_lang(), _drone_list_title["fr"]))
-            try:
-                df_males = pd.read_sql("""
-                    SELECT em.id, r.nom as ruche, em.race, em.date_debut, em.nb_cadres_males, em.qualite_sperme, em.notes
-                    FROM elevage_males em LEFT JOIN ruches r ON r.id = em.ruche_id
-                    ORDER BY em.date_debut DESC
-                """, conn)
-            except Exception as e:
-                st.error(f"DB Error: {e}")
-                df_males = pd.DataFrame()
-            if not df_males.empty:
-                st.dataframe(df_males, use_container_width=True, hide_index=True)
-            else:
-                _no_drone = {"fr": "Aucune colonie de mâles enregistrée.", "en": "No drone colonies yet.", "ar": "لا توجد مستعمرات ذكور."}
-                st.info(_no_drone.get(get_lang(), _no_drone["fr"]))
-
-    # ── ONGLET 3 : GÉNÉRATIONS ─────────────────────────────────────────────
+        conn = get_db()
+        df = pd.read_sql_query("SELECT * FROM elevage_males ORDER BY date_debut DESC", conn)
+        conn.close()
+        if df.empty:
+            st.info("Aucun élevage mâles.")
+        else:
+            st.dataframe(df, use_container_width=True, hide_index=True)
     with tab3:
-        _gen_title = {"fr": "### 🌳 Arbre des générations", "en": "### 🌳 Generation Tree", "ar": "### 🌳 شجرة الأجيال"}
-        st.markdown(_gen_title.get(get_lang(), _gen_title["fr"]))
-        aide_contextuelle(
-            "Chaque reine a une mère. Visualisez les liens de parenté pour éviter la consanguinité.",
-            "Visualisez les liens de parenté pour éviter la consanguinité. Idéal d'alterner les races de mâles toutes les 3-4 générations.",
-            "Analysez les traits héréditaires : taux de miel par génération, résistance Varroa, douceur."
-        )
-        
-        try:
-            df_reines_gen = pd.read_sql("""
-                SELECT r1.id, r1.nom, r1.race, r1.date_naissance, r1.qualite,
-                       r2.nom as mere_nom, r3.nom as pere_nom,
-                       ru.nom as ruche_nom
-                FROM reines r1
-                LEFT JOIN reines r2 ON r2.id = r1.mere_id
-                LEFT JOIN reines r3 ON r3.id = r1.pere_id
-                LEFT JOIN ruches ru ON ru.id = r1.ruche_id
-                ORDER BY r1.date_naissance
-            """, conn)
-        except Exception as e:
-            st.error(f"DB Error: {e}")
-            df_reines_gen = pd.DataFrame()
-        
-        if df_reines_gen.empty:
-            _no_queens = {"fr": "Aucune reine enregistrée. Ajoutez des reines dans la page Pedigree.", 
-                          "en": "No queens registered. Add queens in the Pedigree page.",
-                          "ar": "لا توجد ملكات مسجلة. أضف ملكات في صفحة سجل الأنساب."}
-            st.info(_no_queens.get(get_lang(), _no_queens["fr"]))
+        st.markdown(T("cellules_title"))
+        conn = get_db()
+        df = pd.read_sql_query("SELECT * FROM cellules_royales ORDER BY date_greffe DESC", conn)
+        conn.close()
+        if df.empty:
+            st.info("Aucune cellule enregistrée.")
         else:
-            # Affichage visuel des générations
-            # Déterminer la génération de chaque reine
-            def get_generation(reine_id, df, visited=None):
-                if visited is None:
-                    visited = set()
-                if reine_id in visited:
-                    return 0
-                visited.add(reine_id)
-                row = df[df['id'] == reine_id]
-                if row.empty:
-                    return 0
-                mere_nom = row.iloc[0]['mere_nom']
-                if pd.isna(mere_nom):
-                    return 0
-                mere_row = df[df['nom'] == mere_nom]
-                if mere_row.empty:
-                    return 0
-                return 1 + get_generation(mere_row.iloc[0]['id'], df, visited)
-            
-            df_reines_gen['generation'] = df_reines_gen['id'].apply(lambda x: get_generation(x, df_reines_gen))
-            max_gen = int(df_reines_gen['generation'].max()) if len(df_reines_gen) > 0 else 0
-            
-            for gen in range(max_gen + 1):
-                df_gen = df_reines_gen[df_reines_gen['generation'] == gen]
-                if not df_gen.empty:
-                    st.markdown(f"#### 🌳 Génération {gen} ({len(df_gen)} reines)")
-                    cols_g = st.columns(min(4, len(df_gen)))
-                    for i, (_, r) in enumerate(df_gen.iterrows()):
-                        with cols_g[i % len(cols_g)]:
-                            qualite_color = {"standard": "#A8B4CC", "sélectionnée": "#F5A623", "élite": "#34D399", "championne": "#F87171"}.get(str(r['qualite']), "#A8B4CC")
-                            st.markdown(f"""
-                            <div style='background:#1E2535;border:1px solid #2E3A52;border-top:3px solid {qualite_color};
-                                        border-radius:8px;padding:10px;text-align:center'>
-                                <div style='font-size:1.2rem'>👑</div>
-                                <div style='font-weight:600;color:#F0F4FF;font-size:.9rem'>{r['nom']}</div>
-                                <div style='font-size:.75rem;color:#A8B4CC'>{r['race'] or '—'}</div>
-                                <div style='font-size:.7rem;color:#6B7A99'>{r['ruche_nom'] or '—'}</div>
-                                <div style='font-size:.7rem;color:{qualite_color};margin-top:4px'>⭐ {r['qualite'] or 'standard'}</div>
-                                <div style='font-size:.65rem;color:#6B7A99'>
-                                    {('👑 ' + str(r['mere_nom'])) if not pd.isna(r['mere_nom']) else '🌱 Fondatrice'}
-                                </div>
-                            </div>
-                            """, unsafe_allow_html=True)
-
-    # ── ONGLET 4 : STATS ───────────────────────────────────────────────────
-    with tab4:
-        _stats_title = {"fr": "### 📊 Statistiques d'élevage", "en": "### 📊 Rearing Statistics", "ar": "### 📊 إحصائيات التربية"}
-        st.markdown(_stats_title.get(get_lang(), _stats_title["fr"]))
-        try:
-            df_stats_elv = pd.read_sql("""
-                SELECT methode,
-                       COUNT(*) as nb_lots,
-                       SUM(nb_cellules_greffees) as total_greffees,
-                       SUM(nb_cellules_acceptees) as total_acceptees,
-                       ROUND(AVG(CASE WHEN nb_cellules_greffees > 0 
-                           THEN nb_cellules_acceptees * 100.0 / nb_cellules_greffees ELSE 0 END), 1) as taux_moyen
-                FROM elevage_reines GROUP BY methode
-            """, conn)
-        except Exception as e:
-            st.error(f"DB Error: {e}")
-            df_stats_elv = pd.DataFrame()
-        if not df_stats_elv.empty:
-            _chart_title = {"fr": "Taux d'acceptation par méthode (%)", "en": "Acceptance rate by method (%)", "ar": "نسبة القبول حسب الطريقة (%)"}
-            fig_elv = px.bar(df_stats_elv, x="methode", y="taux_moyen",
-                             title=_chart_title.get(get_lang(), _chart_title["fr"]),
-                             color="taux_moyen", color_continuous_scale="RdYlGn",
-                             template="plotly_white")
-            fig_elv.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                                   height=280, margin=dict(t=30,b=10,l=0,r=0))
-            st.plotly_chart(fig_elv, use_container_width=True)
-            st.dataframe(df_stats_elv, use_container_width=True, hide_index=True)
-        else:
-            _no_data = {"fr": "Aucune donnée d'élevage disponible.", "en": "No rearing data yet.", "ar": "لا توجد بيانات تربية بعد."}
-            st.info(_no_data.get(get_lang(), _no_data["fr"]))
-
-    conn.close()
+            st.dataframe(df, use_container_width=True, hide_index=True)
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# PAGE : CELLULES ROYALES (inchangée, déjà multilingue via T())
+# SIDEBAR, ROUTER, MAIN
 # ════════════════════════════════════════════════════════════════════════════
-def page_cellules_royales():
-    st.markdown(T("cellules_title"))
-    st.markdown(niveau_badge(), unsafe_allow_html=True)
-    st.markdown("<br>", unsafe_allow_html=True)
+PAGES_MAP = {
+    "dashboard":     (T("nav_dashboard"),     page_dashboard),
+    "ruches":        (T("nav_ruches"),        page_ruches),
+    "inspections":   (T("nav_inspections"),   page_inspections),
+    "vocal":         (T("nav_assistant_vocal"), page_vocal),
+    "traitements":   (T("nav_traitements"),   page_traitements),
+    "productions":   (T("nav_productions"),   page_productions),
+    "morpho":        (T("nav_morpho"),        page_morpho),
+    "carto":         (T("nav_carto"),         page_carto),
+    "scanner_cadre": (T("nav_scanner_cadre"), page_scanner_cadre),
+    "transhumance":  (T("nav_transhumance"),  page_transhumance),
+    "pedigree":      (T("nav_pedigree"),      page_pedigree),
+    "meteo":         (T("nav_meteo"),         page_meteo),
+    "genetique":     (T("nav_genetique"),     page_genetique),
+    "flore":         (T("nav_flore"),         page_flore),
+    "alertes":       (T("nav_alertes"),       page_alertes),
+    "journal":       (T("nav_journal"),       page_journal),
+    "elevage":       (T("nav_elevage_reines"), page_elevage_reines),
+    "scanner_qr":    (T("nav_scanner_qr"),    page_scanner_qr),
+    "questionnaire": (T("nav_questionnaire"), page_questionnaire),
+    "admin":         (T("nav_admin"),         page_admin),
+}
 
-    niv = get_niveau()
-    conn = get_db()
 
-    # Récupérer les lots d'élevage
-    try:
-        lots = conn.execute("SELECT id, nom FROM elevage_reines ORDER BY date_greffe DESC").fetchall()
-    except Exception:
-        lots = []
-    ruches = conn.execute("SELECT id, nom FROM ruches WHERE statut='actif'").fetchall()
-    opts_lots = {r[1]: r[0] for r in lots}
-    opts_ruches = {r[1]: r[0] for r in ruches}
-
-    aide_contextuelle(
-        "Une cellule royale est la loge où se développe une reine. Elle est reconnaissable à sa forme allongée (comme un gland). Surveillez son évolution : greffe → operculation (J+8) → émergence (J+16).",
-        "Suivez chaque cellule individuellement. Mesurez sa taille (>20mm = bonne qualité). Notez si elle est bien nourrie en gelée royale. Le stade operculé est critique : pas de vibrations !",
-        "Evaluez la qualité : poids (>250mg ideal), longueur, aspect. Planifiez les nuclei d'introduction. Suivez le comportement post-émergence : vol nuptial J+5 à J+10 après émergence, ponte J+20."
-    )
-
-    tab_list, tab_add, tab_timeline = st.tabs(["📋 Suivi cellules", "➕ Ajouter", "📅 Timeline"])
-
-    with tab_list:
-        try:
-            df_cells = pd.read_sql("""
-                SELECT cr.id, cr.numero, er.nom as lot, cr.stade, cr.date_greffe,
-                       cr.date_operculee, cr.date_emergence, cr.qualite, cr.statut,
-                       cr.poids_mg, cr.longueur_mm, cr.notes,
-                       r.nom as ruche
-                FROM cellules_royales cr
-                LEFT JOIN elevage_reines er ON er.id = cr.elevage_id
-                LEFT JOIN ruches r ON r.id = cr.ruche_id
-                ORDER BY cr.date_greffe DESC, cr.numero
-            """, conn)
-        except Exception as e:
-            st.error(f"DB Error: {e}")
-            df_cells = pd.DataFrame()
-
-        if df_cells.empty:
-            _no_cells = {"fr": "Aucune cellule royale enregistrée. Ajoutez-en ci-dessous.", 
-                         "en": "No royal cells registered yet. Add one below.",
-                         "ar": "لا توجد خلايا ملكية مسجلة. أضف واحدة أدناه."}
-            st.info(_no_cells.get(get_lang(), _no_cells["fr"]))
-        else:
-            # Mise à jour du stade automatique
-            today = datetime.date.today()
-            
-            stade_color = {
-                "oeuf": "#60A5FA",
-                "larve": "#F5C842",
-                "operculée": "#F5A623",
-                "pré-émergence": "#34D399",
-                "émergée": "#6EE7B7",
-                "introduite": "#A78BFA",
-                "échouée": "#F87171"
-            }
-            
-            cols_h = st.columns([1,2,2,2,2,1,1])
-            for h, t in zip(cols_h, ["#", "Lot", "Stade", "Greffe→Émergence", "Qualité", "Poids(mg)", "Actions"]):
-                h.markdown(f"<b style='color:#F5A623;font-size:.75rem'>{t}</b>", unsafe_allow_html=True)
-            
-            for _, cell in df_cells.iterrows():
-                stade = str(cell['stade'])
-                color = stade_color.get(stade, "#A8B4CC")
-                cols_r = st.columns([1,2,2,2,2,1,1])
-                cols_r[0].markdown(f"<span style='color:#A8B4CC'>#{cell['numero']}</span>", unsafe_allow_html=True)
-                cols_r[1].markdown(f"<span style='color:#F0F4FF;font-size:.8rem'>{cell['lot'] or '—'}</span>", unsafe_allow_html=True)
-                cols_r[2].markdown(f"<span style='background:{color}22;color:{color};border:1px solid {color};border-radius:10px;padding:2px 8px;font-size:.7rem'>{stade}</span>", unsafe_allow_html=True)
-                cols_r[3].markdown(f"<span style='font-size:.75rem;color:#A8B4CC'>{cell['date_greffe'] or '—'} → {cell['date_emergence'] or '—'}</span>", unsafe_allow_html=True)
-                cols_r[4].markdown(f"<span style='font-size:.75rem;color:#A8B4CC'>{cell['qualite']}</span>", unsafe_allow_html=True)
-                cols_r[5].markdown(f"<span style='font-size:.75rem;color:#A8B4CC'>{cell['poids_mg'] or '—'}</span>", unsafe_allow_html=True)
-                
-                nouveau_stade = cols_r[6].selectbox("", list(stade_color.keys()), 
-                                                     index=list(stade_color.keys()).index(stade) if stade in stade_color else 0,
-                                                     key=f"stade_{cell['id']}",
-                                                     label_visibility="collapsed")
-                if nouveau_stade != stade:
-                    conn.execute("UPDATE cellules_royales SET stade=? WHERE id=?", (nouveau_stade, cell['id']))
-                    conn.commit()
-                    st.rerun()
-
-    with tab_add:
-        _add_title = {"fr": "### ➕ Ajouter des cellules royales", "en": "### ➕ Add Royal Cells", "ar": "### ➕ إضافة خلايا ملكية"}
-        st.markdown(_add_title.get(get_lang(), _add_title["fr"]))
-        with st.form("form_cellule"):
-            col1, col2 = st.columns(2)
-            _lot_lbl = {"fr": "Lot d'élevage", "en": "Rearing batch", "ar": "دفعة التربية"}
-            _ruche_dest = {"fr": "Ruche destination", "en": "Destination hive", "ar": "خلية الوجهة"}
-            lot_sel = col1.selectbox(_lot_lbl.get(get_lang(), _lot_lbl["fr"]), list(opts_lots.keys()) if opts_lots else ["—"])
-            ruche_sel = col2.selectbox(_ruche_dest.get(get_lang(), _ruche_dest["fr"]), list(opts_ruches.keys()) if opts_ruches else ["—"])
-            
-            col3, col4 = st.columns(2)
-            _num_lbl = {"fr": "N° cellule", "en": "Cell #", "ar": "رقم الخلية"}
-            _stade_lbl = {"fr": "Stade initial", "en": "Initial stage", "ar": "المرحلة الأولية"}
-            numero = col3.number_input(_num_lbl.get(get_lang(), _num_lbl["fr"]), 1, 999, 1)
-            stade_init = col4.selectbox(_stade_lbl.get(get_lang(), _stade_lbl["fr"]), ["oeuf", "larve", "operculée"])
-            
-            col5, col6 = st.columns(2)
-            date_greffe_c = col5.date_input(T("date_greffe"), datetime.date.today())
-            _qual_lbl = {"fr": "Qualité estimée", "en": "Estimated quality", "ar": "الجودة المقدرة"}
-            qualite_c = col6.selectbox(_qual_lbl.get(get_lang(), _qual_lbl["fr"]), ["bonne", "excellente", "médiocre", "inconnue"])
-            
-            if niv == "expert":
-                col7, col8 = st.columns(2)
-                _poids_lbl = {"fr": "Poids (mg)", "en": "Weight (mg)", "ar": "الوزن (ملغ)"}
-                _lon_lbl = {"fr": "Longueur (mm)", "en": "Length (mm)", "ar": "الطول (مم)"}
-                poids_c = col7.number_input(_poids_lbl.get(get_lang(), _poids_lbl["fr"]), 0.0, 1000.0, 0.0, step=10.0)
-                longueur_c = col8.number_input(_lon_lbl.get(get_lang(), _lon_lbl["fr"]), 0.0, 40.0, 0.0, step=0.5)
-            else:
-                poids_c, longueur_c = 0.0, 0.0
-            
-            notes_c = st.text_area(T("notes"), height=60)
-            _save_btn = {"fr": "✅ Enregistrer", "en": "✅ Save", "ar": "✅ حفظ"}
-            sub_c = st.form_submit_button(_save_btn.get(get_lang(), _save_btn["fr"]))
-
-        if sub_c and opts_lots and ruche_sel in opts_ruches:
-            date_op_c = date_greffe_c + datetime.timedelta(days=8)
-            date_em_c = date_greffe_c + datetime.timedelta(days=16)
-            lot_id = opts_lots.get(lot_sel)
-            ruche_id_c = opts_ruches[ruche_sel]
-            conn.execute("""
-                INSERT INTO cellules_royales (elevage_id, ruche_id, numero, stade, date_greffe, 
-                    date_operculee, date_emergence, qualite, poids_mg, longueur_mm, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """, (lot_id, ruche_id_c, numero, stade_init, str(date_greffe_c),
-                  str(date_op_c), str(date_em_c), qualite_c, poids_c or None, longueur_c or None, notes_c))
-            conn.commit()
-            log_action("Cellule royale ajoutée", f"Lot {lot_sel} — N°{numero} — {stade_init}")
-            _succ = {"fr": f"✅ Cellule #{numero} enregistrée. Émergence prévue : {date_em_c}",
-                     "en": f"✅ Cell #{numero} saved. Expected emergence: {date_em_c}",
-                     "ar": f"✅ تم حفظ الخلية #{numero}. الخروج المتوقع: {date_em_c}"}
-            st.success(_succ.get(get_lang(), _succ["fr"]))
+def render_sidebar():
+    with st.sidebar:
+        st.markdown(f"<div style='padding:16px 8px;border-bottom:1px solid #2E3A52;margin-bottom:12px'>"
+                    f"<div style='font-size:1.5rem'>🐝</div>"
+                    f"<div style='font-size:1.1rem;font-weight:600;color:#F0F4FF'>{T('app_name')}</div>"
+                    f"<div style='font-size:.7rem;color:#A8B4CC'>{T('app_subtitle')}</div>"
+                    f"</div>", unsafe_allow_html=True)
+        lang_opts = ["🇫🇷 Français", "🇬🇧 English", "🇩🇿 العربية"]
+        lang_map = {"fr": 0, "en": 1, "ar": 2}
+        choice = st.selectbox(T("langue"), lang_opts, index=lang_map.get(get_lang(), 0), key="lang_sidebar")
+        new_lang = "ar" if "العربية" in choice else ("en" if "English" in choice else "fr")
+        if new_lang != get_lang():
+            st.session_state["langue"] = new_lang
+            st.rerun()
+        st.divider()
+        current = st.session_state.get("page", "dashboard")
+        for key, (label, _) in PAGES_MAP.items():
+            if st.button(label, use_container_width=True,
+                         type="primary" if key == current else "secondary",
+                         key=f"nav_{key}"):
+                st.session_state.page = key
+                st.rerun()
+        st.divider()
+        st.caption(f"👤 {st.session_state.get('username', 'admin')}")
+        if st.button(T("logout"), use_container_width=True):
+            st.session_state.logged_in = False
+            st.session_state.page = "dashboard"
             st.rerun()
 
-    with tab_timeline:
-        _tl_title = {"fr": "### 📅 Timeline des cellules", "en": "### 📅 Cell Timeline", "ar": "### 📅 جدول الخلايا الزمني"}
-        st.markdown(_tl_title.get(get_lang(), _tl_title["fr"]))
-        try:
-            df_tl = pd.read_sql("""
-                SELECT cr.numero, er.nom as lot, cr.date_greffe, cr.date_operculee, cr.date_emergence, cr.stade, cr.qualite
-                FROM cellules_royales cr
-                LEFT JOIN elevage_reines er ON er.id = cr.elevage_id
-                WHERE cr.date_greffe IS NOT NULL
-                ORDER BY cr.date_greffe
-            """, conn)
-        except Exception as e:
-            st.error(f"DB Error: {e}")
-            df_tl = pd.DataFrame()
-        
-        if not df_tl.empty:
-            # Crée un Gantt simplifié avec plotly
-            fig_tl = go.Figure()
-            colors_q = {"bonne": "#F5A623", "excellente": "#34D399", "médiocre": "#F87171", "inconnue": "#6B7A99"}
-            
-            for i, (_, row) in enumerate(df_tl.iterrows()):
-                try:
-                    d_start = datetime.date.fromisoformat(row['date_greffe'])
-                    d_end = datetime.date.fromisoformat(row['date_emergence']) if row['date_emergence'] else d_start + datetime.timedelta(days=16)
-                    label = f"{row['lot'] or '?'} - #{row['numero']}"
-                    fig_tl.add_trace(go.Bar(
-                        x=[(d_end - d_start).days],
-                        y=[label],
-                        base=[str(d_start)],
-                        orientation='h',
-                        marker_color=colors_q.get(str(row['qualite']), "#F5A623"),
-                        name=label,
-                        showlegend=False,
-                        hovertemplate=f"{label}<br>Greffe: {d_start}<br>Émergence: {d_end}<br>Qualité: {row['qualite']}"
-                    ))
-                except:
-                    pass
-            
-            fig_tl.update_layout(
-                height=max(200, len(df_tl) * 30 + 60),
-                barmode='overlay', template="plotly_white",
-                paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                margin=dict(t=10,b=10,l=0,r=0),
-                xaxis_title="Durée (jours)"
-            )
-            st.plotly_chart(fig_tl, use_container_width=True)
-        else:
-            st.info("Aucune cellule avec date de greffe enregistrée.")
 
-    conn.close()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# ROUTEUR PRINCIPAL
-# ════════════════════════════════════════════════════════════════════════════
 def main():
-    inject_css()
-    inject_rtl_css()
     init_db()
     init_db_v3()
     init_db_v4()
     init_db_v5()
-    ensure_columns()  # ← Migration safe : garantit toutes les colonnes
-
-    if "logged_in" not in st.session_state:
-        st.session_state.logged_in = False
-
-    if not st.session_state.logged_in:
+    init_db_v6()
+    ensure_columns()
+    inject_css()
+    inject_rtl_css()
+    if "langue" not in st.session_state:
+        st.session_state.langue = "fr"
+    if "page" not in st.session_state:
+        st.session_state.page = "dashboard"
+    if not st.session_state.get("logged_in"):
         login_page()
         return
+    render_sidebar()
+    page_key = st.session_state.get("page", "dashboard")
+    entry = PAGES_MAP.get(page_key, PAGES_MAP["dashboard"])
+    try:
+        entry[1]()
+    except Exception as e:
+        st.error(f"❌ Erreur page '{page_key}' : {e}")
+        import traceback
+        with st.expander("Détails"):
+            st.code(traceback.format_exc())
 
-    sidebar()
-
-    page = st.session_state.get("page", "dashboard")
-    router = {
-        "dashboard": page_dashboard,
-        "ruches": page_ruches,
-        "inspections": page_inspections,
-        "assistant_vocal": page_assistant_vocal,
-        "traitements": page_traitements,
-        "productions": page_productions,
-        "morpho": page_morpho,
-        "carto": page_carto,
-        "scanner_cadre": page_scanner_cadre,
-        "transhumance": page_transhumance,
-        "pedigree": page_pedigree,
-        "elevage_reines": page_elevage_reines,
-        "cellules_royales": page_cellules_royales,
-        "meteo": page_meteo,
-        "genetique": page_genetique,
-        "flore": page_flore,
-        "alertes": page_alertes,
-        "journal": page_journal,
-        "admin": page_admin,
-    }
-    fn = router.get(page, page_dashboard)
-    fn()
-
-    lang = get_lang()
-    footer_texts = {
-        "fr": "Trilingual AR/EN/FR · Élevage Reines · Cellules Royales · Générations · Niveaux Débutant→Expert",
-        "en": "Trilingual AR/EN/FR · Queen Rearing · Royal Cells · Generations · Beginner→Expert Levels",
-        "ar": "ثلاثي اللغات · تربية الملكات · الخلايا الملكية · الأجيال · مستويات للجميع",
-    }
-    st.markdown(f"""
-    <div class='api-footer'>
-        🐝 ApiTrack Pro v4.1 ULTIMATE · Streamlit + Python + SQLite · Rucher de l'Atlas · 2026
-        <br><span style='font-size:.65rem;color:#6B7A99'>{footer_texts.get(lang, footer_texts['fr'])}</span>
-    </div>
-    """, unsafe_allow_html=True)
 
 if __name__ == "__main__":
     main()
